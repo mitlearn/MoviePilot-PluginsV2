@@ -7,6 +7,7 @@
     "icon": "Prowlarr.png",
     "author": "Claude",
     "level": 2,
+    "v3": false,
     "history": {
       "v1.0.0": "符合官方规范的正式版本；简化索引器注册逻辑；",
       "v1.1.0": "新增站点分类支持；优化搜索日志",
@@ -27,6 +28,7 @@
     "icon": "Jackett_A.png",
     "author": "Claude",
     "level": 2,
+    "v3": false,
     "history": {
       "v1.0.0": "符合官方规范的正式版本；简化索引器注册逻辑；",
       "v1.1.0": "新增站点分类支持；优化搜索日志",
@@ -47,6 +49,7 @@
     "icon": "Trakt_A.png",
     "author": "Claude",
     "level": 1,
+    "v3": false,
     "history": {
       "v0.1.0": "初始版本；支持同步Trakt Watchlist电影和剧集",
       "v0.2.0": "新增详情页展示同步历史；修复搜索下载逻辑；支持删除历史记录",

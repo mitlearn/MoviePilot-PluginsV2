@@ -1,0 +1,64 @@
+{
+  "ProwlarrIndexer": {
+    "name": "Prowlarr索引器",
+    "description": "集成Prowlarr索引器搜索，支持多站点统一搜索、RSS订阅及Spider浏览。仅索引私有和半公开站点。",
+    "labels": "站点,prowlarr,search,rss",
+    "version": "2.0.0",
+    "icon": "Prowlarr.png",
+    "author": "Claude",
+    "level": 2,
+    "system_version": ">=3.0.0",
+    "history": {
+      "v2.0.0": "适配 MoviePilot V3：宿主能力统一从 app.sdk 导入；search_torrents 适配 V3 全局插件搜索合同（搜索链对插件资源源只调用一次，site 为空时聚合本插件全部索引器）；refresh_torrents 增加 mtype 形参；搜索链补丁适配 V3 _search_all_sites 签名；系统配置改走 app.db.oper.systemconfig；功能与 v1.7.1 保持一致",
+      "v1.7.1": "修复空分类索引器注册、Prowlarr媒体分类识别、Jackett RSS端点、IMDb电影与TV搜索、host/Cron校验及索引器同步并发问题",
+      "v1.7.0": "新增RSS订阅支持；新增Spider模式浏览最新种子",
+      "v1.6.0": "当搜索词为中文时自动对本插件索引器使用英文标题补充搜索",
+      "v1.5.0": "新增搜索API端点；支持外部调用搜索功能；支持指定索引器搜索；支持IMDb ID和关键词搜索",
+      "v1.4.0": "优化错误信息显示；调整日志等级；删除连通性测试；删除grabs字段；统一变量命名",
+      "v1.3.0": "修正XXX过滤逻辑；增强API请求日志；基于真实数据验证字段类型",
+      "v1.2.0": "支持IMDb ID搜索；修复站点连通性测试；修复促销标志解析",
+      "v1.1.0": "新增站点分类支持；优化搜索日志",
+      "v1.0.0": "符合官方规范的正式版本；简化索引器注册逻辑；"
+    }
+  },
+  "JackettIndexer": {
+    "name": "Jackett索引器",
+    "description": "集成Jackett索引器搜索，支持Torznab协议多站点搜索、RSS订阅及Spider浏览。仅索引私有和半公开站点。",
+    "labels": "站点,jackett,search,rss",
+    "version": "2.0.0",
+    "icon": "Jackett_A.png",
+    "author": "Claude",
+    "level": 2,
+    "system_version": ">=3.0.0",
+    "history": {
+      "v2.0.0": "适配 MoviePilot V3：宿主能力统一从 app.sdk 导入；search_torrents 适配 V3 全局插件搜索合同（搜索链对插件资源源只调用一次，site 为空时聚合本插件全部索引器）；refresh_torrents 增加 mtype 形参；搜索链补丁适配 V3 _search_all_sites 签名；系统配置改走 app.db.oper.systemconfig；功能与 v1.7.1 保持一致",
+      "v1.7.1": "修复空分类索引器注册、Jackett RSS端点、IMDb电影与TV搜索、host/Cron校验及索引器同步并发问题",
+      "v1.7.0": "新增RSS订阅支持；新增Spider模式浏览最新种子",
+      "v1.6.0": "当搜索词为中文时自动对本插件索引器使用英文标题补充搜索",
+      "v1.5.0": "新增搜索API端点；支持外部调用搜索功能；支持指定索引器搜索；支持IMDb ID和关键词搜索",
+      "v1.4.0": "优化错误信息显示；调整日志等级；删除连通性测试；统一变量命名",
+      "v1.3.0": "修正XXX过滤逻辑；增强API请求日志；基于真实数据验证字段类型",
+      "v1.2.0": "支持IMDb ID搜索；修复站点连通性测试",
+      "v1.1.0": "新增站点分类支持；优化搜索日志",
+      "v1.0.0": "符合官方规范的正式版本；简化索引器注册逻辑；"
+    }
+  },
+  "TraktSync": {
+    "name": "Trakt想看",
+    "description": "同步Trakt想看列表，自动添加订阅或搜索下载。。",
+    "labels": "订阅,trakt",
+    "version": "1.0.0",
+    "icon": "Trakt_A.png",
+    "author": "Claude",
+    "level": 1,
+    "system_version": ">=3.0.0",
+    "history": {
+      "v1.0.0": "适配 MoviePilot V3：宿主能力统一从 app.sdk 导入；媒体识别与订阅写入改用 media_source/media_id 成对身份；订阅查重改走 app.db.oper.subscribe 新接口；通知类型 NotificationType 更名为 MessageType；功能与 v0.5.0 保持一致",
+      "v0.5.0": "支持自动授权；优化Token失效通知",
+      "v0.4.0": "新增工作流动作：同步Trakt自定义列表",
+      "v0.3.0": "新增详情页；新增订阅状态控制；搜索下载功能；操作类型优化",
+      "v0.2.0": "新增详情页展示同步历史；修复搜索下载逻辑；支持删除历史记录",
+      "v0.1.0": "初始版本；支持同步Trakt Watchlist电影和剧集"
+    }
+  }
+}

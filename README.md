@@ -2,11 +2,16 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-1.5.0-blue.svg)
-![MoviePilot](https://img.shields.io/badge/MoviePilot-v2.x-green.svg)
+![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)
+![MoviePilot](https://img.shields.io/badge/MoviePilot-v2.x%20%2F%20v3.x-green.svg)
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 
 **MoviePilot 插件合集：索引器集成 & 观影列表同步**
+
+> [!NOTE]
+> 本仓库同时支持 MoviePilot V2 与 V3：
+> - `plugins.v2/` — 适配 MoviePilot v2.x（`package.v2.json`）
+> - `plugins.v3/` — 适配 MoviePilot v3.x（`package.v3.json`，`system_version >=3.0.0`）
 
 [简介](#-简介) •
 [插件列表](#-插件列表) •
@@ -84,7 +89,7 @@
 
 ### 前置要求
 
-- [x] MoviePilot v2.x
+- [x] MoviePilot v2.x（使用 `plugins.v2/`）或 MoviePilot v3.x（使用 `plugins.v3/`）
 - [x] Prowlarr v1.0+ 或 Jackett v0.20+（索引器插件）
 - [x] Trakt.tv 账号（TraktSync 插件）
 
@@ -105,10 +110,15 @@
 # 克隆仓库
 git clone https://github.com/mitlearn/MoviePilot-PluginsV2.git
 
-# 复制插件到 MoviePilot 插件目录
+# MoviePilot v2.x：复制 v2 插件
 cp -r plugins.v2/prowlarrindexer /path/to/moviepilot/plugins/
 cp -r plugins.v2/jackettindexer /path/to/moviepilot/plugins/
 cp -r plugins.v2/traktsync /path/to/moviepilot/plugins/
+
+# MoviePilot v3.x：复制 v3 插件
+cp -r plugins.v3/prowlarrindexer /path/to/moviepilot/plugins/
+cp -r plugins.v3/jackettindexer /path/to/moviepilot/plugins/
+cp -r plugins.v3/traktsync /path/to/moviepilot/plugins/
 
 # 重启 MoviePilot
 ```
