@@ -1,0 +1,173 @@
+api_version: 1
+runtime: binary
+id: ProwlarrIndexer
+storage_namespace: ProwlarrIndexer
+name: Prowlarr索引器
+version: 1.0.0
+min_core_version: "v1.0.0"
+description: 集成 Prowlarr 私有与半私有索引器搜索、Torznab RSS 桥、NeoLex v2 试搜沙盒及 neo.sites.json 热更新导出。
+author: mitlearn
+author_url: https://github.com/mitlearn/MoviePilot-PluginsV2
+icon: icon.png
+label: 站点,prowlarr,search,rss
+order: 15
+auth_level: 2
+binary: ./prowlarrindexer
+permissions:
+  - kv:read
+  - kv:write
+  - config:read
+  - config:write
+  - site:read
+  - media:recognize
+  - metadata:read
+  - ui:esm
+resources:
+  max_memory_mb: 256
+http_proxy:
+  enabled: true
+  max_body_mb: 8
+  max_concurrency: 8
+  routes:
+    - prefix: /ping
+      min_role: user
+    - prefix: /status
+      min_role: admin
+    - prefix: /config
+      min_role: admin
+    - prefix: /test
+      min_role: admin
+    - prefix: /sync
+      min_role: admin
+    - prefix: /rss-url
+      min_role: admin
+    - prefix: /export-overlay
+      min_role: admin
+    - prefix: /trial-search
+      min_role: admin
+exports:
+  - search_torrents
+  - list_indexers
+  - export_neo_sites
+workflow_actions:
+  - id: search
+    name: Prowlarr 聚合搜索
+    description: 通过 Prowlarr 私有/半私有索引器按关键词或 IMDb ID 搜索种子资源。
+    action: /workflow/search
+    params:
+      - key: keyword
+        label: 搜索关键词或 IMDb ID
+        type: text
+        required: true
+        placeholder: The Matrix 或 tt0133093
+      - key: mtype
+        label: 媒体类型
+        type: select
+        options:
+          - label: 全部
+            value: ""
+          - label: 电影
+            value: movie
+          - label: 剧集
+            value: tv
+          - label: 音乐
+            value: music
+      - key: indexer_id
+        label: 指定索引器 ID
+        type: text
+        placeholder: 留空则聚合全部可用索引器
+    input_schema:
+      type: object
+      properties:
+        keyword:
+          type: string
+          description: 搜索关键词或 IMDb ID（如 tt0133093）
+        mtype:
+          type: string
+          description: 媒体类型（movie / tv / music，可选）
+        indexer_id:
+          type: string
+          description: 指定 Prowlarr 索引器 ID（可选）
+      required:
+        - keyword
+  - id: poll_rss
+    name: Prowlarr 轮询最新种子
+    description: 拉取指定或全部 Prowlarr 索引器的最新 RSS/Torznab 种子列表。
+    action: /workflow/poll_rss
+    params:
+      - key: indexer_id
+        label: 指定索引器 ID
+        type: text
+        placeholder: 留空则轮询全部可用索引器
+      - key: mtype
+        label: 媒体类型
+        type: select
+        options:
+          - label: 全部
+            value: ""
+          - label: 电影
+            value: movie
+          - label: 剧集
+            value: tv
+          - label: 音乐
+            value: music
+      - key: limit
+        label: 返回条数上限
+        type: number
+        default: 30
+    input_schema:
+      type: object
+      properties:
+        indexer_id:
+          type: string
+          description: 指定 Prowlarr 索引器 ID（可选）
+        mtype:
+          type: string
+          description: 媒体类型（movie / tv / music，可选）
+        limit:
+          type: integer
+          description: 最大返回条数（默认 30）
+mcp_tools:
+  - name: search_torrents
+    description: Search torrents across configured private and semi-private Prowlarr indexers by keyword or IMDb ID (read-only).
+    read_only: true
+    action: /mcp/search_torrents
+    input_schema:
+      type: object
+      properties:
+        keyword:
+          type: string
+          description: Search keyword or IMDb ID (e.g. 'The Matrix' or 'tt0133093')
+        mtype:
+          type: string
+          description: Optional media type filter (movie, tv, or music)
+        indexer_id:
+          type: string
+          description: Optional specific Prowlarr indexer ID
+        limit:
+          type: integer
+          description: Maximum number of results to return (default 20, max 100)
+      required:
+        - keyword
+  - name: list_indexers
+    description: List synced private and semi-private Prowlarr indexers with Torznab categories and Neo site status (read-only, sanitized).
+    read_only: true
+    action: /mcp/list_indexers
+    input_schema:
+      type: object
+      properties:
+        privacy:
+          type: string
+          description: Optional filter (private or semiprivate)
+        category:
+          type: string
+          description: Optional category filter (movie, tv, or music)
+cron_jobs:
+  - id: sync_indexers
+    name: "定时同步索引器"
+    expr: "0 */12 * * *"
+ui:
+  mode: hybrid
+  esm_entry: ui/dist/index.mjs
+  esm_css: ui/dist/style.css
+  mount_protocol: mount
