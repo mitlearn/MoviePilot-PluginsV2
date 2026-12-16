@@ -3,6 +3,8 @@
 Schema definitions for ProwlarrIndexer agent tools
 """
 
+from typing import Optional
+
 from pydantic import BaseModel, Field
 
 
@@ -16,11 +18,11 @@ class SearchTorrentsToolInput(BaseModel):
         ...,
         description="Search keyword or IMDb ID (e.g., 'The Matrix' or 'tt0133093')"
     )
-    mtype: str | None = Field(
+    mtype: Optional[str] = Field(
         default=None,
         description="Media type filter: 'movie' or 'tv'. Leave empty to search both."
     )
-    indexer_id: int | None = Field(
+    indexer_id: Optional[int] = Field(
         default=None,
         description="Specific Prowlarr indexer ID to search. Leave empty to search all indexers."
     )

@@ -3,6 +3,8 @@
 Schema definitions for JackettIndexer agent tools
 """
 
+from typing import Optional
+
 from pydantic import BaseModel, Field
 
 
@@ -16,11 +18,11 @@ class SearchTorrentsToolInput(BaseModel):
         ...,
         description="Search keyword or IMDb ID (e.g., 'The Matrix' or 'tt0133093')"
     )
-    mtype: str | None = Field(
+    mtype: Optional[str] = Field(
         default=None,
         description="Media type filter: 'movie' or 'tv'. Leave empty to search both."
     )
-    indexer_name: str | None = Field(
+    indexer_name: Optional[str] = Field(
         default=None,
         description="Specific Jackett indexer name to search. Leave empty to search all indexers."
     )

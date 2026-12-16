@@ -1,4 +1,9 @@
 import datetime
+import hmac
+import html
+import threading
+import time
+from urllib.parse import quote, urlparse
 import pytz
 from typing import Optional, List, Dict, Tuple, Any
 from apscheduler.schedulers.background import BackgroundScheduler
@@ -24,9 +29,9 @@ class TraktSync(_PluginBase):
     plugin_name = "Trakt想看"
     plugin_desc = "同步Trakt想看数据，自动添加订阅。"
     plugin_icon = "Trakt_A.png"
-    plugin_version = "0.5.0"
+    plugin_version = "0.6.0"
     plugin_author = "Claude"
-    author_url = "https://github.com/"
+    author_url = "https://github.com/mitlearn/MoviePilot-PluginsV2"
     plugin_config_prefix = "traktsync_"
     plugin_order = 20
     auth_level = 2
@@ -34,6 +39,8 @@ class TraktSync(_PluginBase):
     # ── Trakt API 配置 ──
     _api_base = "https://api.trakt.tv"
     _oauth_url = f"{_api_base}/oauth/token"
+    _device_code_url = f"{_api_base}/oauth/device/code"
+    _device_token_url = f"{_api_base}/oauth/device/token"
     _watchlist_movies_url = f"{_api_base}/sync/watchlist/movies"
     _watchlist_shows_url = f"{_api_base}/sync/watchlist/shows"
     _watchlist_seasons_url = f"{_api_base}/sync/watchlist/seasons"
@@ -42,29 +49,39 @@ class TraktSync(_PluginBase):
     # ── 私有属性 ──
     _scheduler: Optional[BackgroundScheduler] = None
     _mediaserver_helper: Optional[MediaServerHelper] = None
+    _device_poll_stop: Optional[threading.Event] = None
+    _device_poll_thread: Optional[threading.Thread] = None
 
     # ── 配置属性 ──
     _enabled: bool = False
     _onlyonce: bool = False
     _cron: str = ""
     _notify: bool = True
+    _auth_mode: str = "public"  # 认证模式：public（公开用户名模式）/ device（OAuth Device Flow）
+    _trakt_username: str = ""
     _client_id: str = ""
     _client_secret: str = ""
-    _auth_code: str = ""
+    _start_device_auth: bool = False
     _refresh_token: str = ""
     _access_token: str = ""
+    _token_created_at: Optional[int] = None
+    _token_expires_in: Optional[int] = None
     _token_expires_at: Optional[datetime.datetime] = None
+    _device_code: str = ""
+    _user_code: str = ""
+    _verification_url: str = ""
+    _device_expires_at: Optional[float] = None
+    _device_interval: int = 5
     _add_and_enable: bool = True  # 添加并启用订阅（开启则state=N，关闭则state=S）
     _sync_type: str = "all"  # 同步类型：all/movie/tv
     _last_sync_time: str = ""  # 上次同步时间
     _tabs: str = "sync_tab"  # 当前标签页
     _custom_lists: str = ""  # 自定义列表（格式：username/list_id，多个用逗号分隔）
     _use_proxy: bool = False  # 使用系统代理访问Trakt API
-    _moviepilot_url: str = ""  # MoviePilot访问域名（用于自动授权回调）
 
     def init_plugin(self, config: dict = None):
         """初始化插件配置"""
-        # 停止旧的调度任务
+        # 停止旧的调度任务与设备轮询线程
         self.stop_service()
 
         # 初始化 MediaServer Helper
@@ -77,60 +94,84 @@ class TraktSync(_PluginBase):
             self._cron = config.get("cron", "")
             self._notify = config.get("notify", True)
             self._onlyonce = config.get("onlyonce", False)
-            self._client_id = config.get("client_id", "")
-            self._client_secret = config.get("client_secret", "")
-            self._auth_code = config.get("auth_code", "")
-            self._refresh_token = config.get("refresh_token", "")
-            self._access_token = config.get("access_token", "")
+            self._trakt_username = str(config.get("trakt_username") or "").strip()
+            self._client_id = str(config.get("client_id") or "").strip()
+            self._client_secret = str(config.get("client_secret") or "").strip()
+            self._refresh_token = str(config.get("refresh_token") or "").strip()
+            self._access_token = str(config.get("access_token") or "").strip()
+            self._start_device_auth = bool(config.get("start_device_auth", False))
             self._add_and_enable = config.get("add_and_enable", True)
             self._sync_type = config.get("sync_type", "all")
             self._last_sync_time = config.get("last_sync_time", "")
             self._tabs = config.get("_tabs", "sync_tab")
             self._custom_lists = config.get("custom_lists", "")
             self._use_proxy = config.get("use_proxy", False)
-            self._moviepilot_url = config.get("moviepilot_url", "")
 
-            # 解析 token 过期时间
+            raw_auth_mode = str(config.get("auth_mode") or "").strip().lower()
+            if raw_auth_mode in ("public", "device"):
+                self._auth_mode = raw_auth_mode
+            elif self._refresh_token:
+                # 兼容旧版已保存 OAuth Refresh Token 的配置
+                self._auth_mode = "device"
+            else:
+                self._auth_mode = "public"
+
+            # 解析 token 时间信息
+            raw_created_at = config.get("token_created_at")
+            try:
+                self._token_created_at = int(raw_created_at) if raw_created_at is not None else None
+            except (TypeError, ValueError):
+                self._token_created_at = None
+
+            raw_expires_in = config.get("token_expires_in")
+            try:
+                self._token_expires_in = int(raw_expires_in) if raw_expires_in is not None else None
+            except (TypeError, ValueError):
+                self._token_expires_in = None
+
             token_expires_str = config.get("token_expires_at")
             if token_expires_str:
                 try:
-                    self._token_expires_at = datetime.datetime.fromisoformat(token_expires_str)
+                    dt = datetime.datetime.fromisoformat(token_expires_str)
+                    if dt.tzinfo is None:
+                        dt = dt.replace(tzinfo=pytz.UTC)
+                    self._token_expires_at = dt
                 except Exception as e:
                     logger.error(f"解析 token 过期时间失败: {str(e)}")
                     self._token_expires_at = None
+            else:
+                self._token_expires_at = None
 
-            # 如果填写了client_id和client_secret，但没有refresh_token，生成授权链接
-            if self._client_id and self._client_secret and not self._refresh_token:
-                # 根据是否配置了域名选择redirect_uri
-                if self._moviepilot_url:
-                    # 确保URL以/结尾
-                    base_url = self._moviepilot_url.rstrip('/')
-                    redirect_uri = f"{base_url}/api/v1/plugin/traktsync/auth"
-                    auth_url = f"https://trakt.tv/oauth/authorize?response_type=code&client_id={self._client_id}&redirect_uri={redirect_uri}"
-                    logger.info("=" * 80)
-                    logger.info("请访问以下链接进行授权（配置了域名，将自动完成授权）:")
-                    logger.info(auth_url)
-                    logger.info("授权后会自动跳转完成，无需手动操作")
-                    logger.info("=" * 80)
-                else:
-                    redirect_uri = "urn:ietf:wg:oauth:2.0:oob"
-                    auth_url = f"https://trakt.tv/oauth/authorize?response_type=code&client_id={self._client_id}&redirect_uri={redirect_uri}"
-                    logger.info("=" * 80)
-                    logger.info("请访问以下链接进行授权:")
-                    logger.info(auth_url)
-                    logger.info("授权后，将获得的授权码填入配置页面的【授权码】字段，或使用 /trakt_code 命令提交")
-                    logger.info("=" * 80)
+            # 恢复设备码状态（如果仍在有效期内）
+            raw_dev_exp = config.get("device_expires_at")
+            try:
+                dev_exp = float(raw_dev_exp) if raw_dev_exp is not None else None
+            except (TypeError, ValueError):
+                dev_exp = None
+            if dev_exp and time.time() < dev_exp and config.get("device_code"):
+                self._device_code = str(config.get("device_code") or "")
+                self._user_code = str(config.get("user_code") or "")
+                self._verification_url = str(config.get("verification_url") or "")
+                self._device_expires_at = dev_exp
+                try:
+                    self._device_interval = max(1, int(config.get("device_interval") or 5))
+                except (TypeError, ValueError):
+                    self._device_interval = 5
+            else:
+                self.__clear_device_flow_state()
 
-            # 如果填写了授权码，尝试获取token
-            if self._auth_code and not self._refresh_token:
-                logger.info("检测到授权码，正在获取Token...")
-                if self.__get_token_from_code():
-                    logger.info("Token获取成功！")
-                    # 清空授权码
-                    self._auth_code = ""
+            # 设备授权模式：仅当明确开启发起授权，或刚配置好凭证且无 Token 时启动 Device Flow
+            if self._auth_mode == "device" and self._client_id and self._client_secret:
+                if self._start_device_auth or (not self._refresh_token and not self._device_code and self._enabled):
+                    self._start_device_auth = False
+                    if self.__start_device_flow_async():
+                        self.__update_config()
+                elif self._start_device_auth:
+                    self._start_device_auth = False
                     self.__update_config()
-                else:
-                    logger.error("Token获取失败，请检查授权码是否正确")
+            elif self._start_device_auth:
+                self._start_device_auth = False
+                self.__update_config()
 
         # 立即运行一次
         if self._enabled or self._onlyonce:
@@ -163,9 +204,11 @@ class TraktSync(_PluginBase):
             "notify": self._notify,
             "onlyonce": self._onlyonce,
             "cron": self._cron,
+            "auth_mode": self._auth_mode,
+            "trakt_username": self._trakt_username,
             "client_id": self._client_id,
             "client_secret": self._client_secret,
-            "auth_code": self._auth_code,
+            "start_device_auth": self._start_device_auth,
             "refresh_token": self._refresh_token,
             "access_token": self._access_token,
             "add_and_enable": self._add_and_enable,
@@ -174,10 +217,19 @@ class TraktSync(_PluginBase):
             "_tabs": self._tabs,
             "custom_lists": self._custom_lists,
             "use_proxy": self._use_proxy,
-            "moviepilot_url": self._moviepilot_url,
         }
+        if self._token_created_at is not None:
+            config["token_created_at"] = self._token_created_at
+        if self._token_expires_in is not None:
+            config["token_expires_in"] = self._token_expires_in
         if self._token_expires_at:
             config["token_expires_at"] = self._token_expires_at.isoformat()
+        if self._device_code and self._device_expires_at:
+            config["device_code"] = self._device_code
+            config["user_code"] = self._user_code
+            config["verification_url"] = self._verification_url
+            config["device_expires_at"] = self._device_expires_at
+            config["device_interval"] = self._device_interval
         self.update_config(config)
 
     def get_form(self) -> Tuple[List[dict], Dict[str, Any]]:
@@ -388,6 +440,37 @@ class TraktSync(_PluginBase):
                                                 'component': 'VCol',
                                                 'props': {'cols': 12, 'md': 4},
                                                 'content': [{
+                                                    'component': 'VSelect',
+                                                    'props': {
+                                                        'model': 'auth_mode',
+                                                        'label': '认证模式',
+                                                        'items': [
+                                                            {'title': '公开列表模式（默认，Client ID + 用户名）', 'value': 'public'},
+                                                            {'title': '设备授权模式（OAuth Device Flow）', 'value': 'device'}
+                                                        ],
+                                                        'hint': '公开模式无需登录授权即可同步公开账号 Watchlist；私密账号请选择设备授权模式',
+                                                        'persistent-hint': True
+                                                    }
+                                                }]
+                                            },
+                                            {
+                                                'component': 'VCol',
+                                                'props': {'cols': 12, 'md': 4},
+                                                'content': [{
+                                                    'component': 'VTextField',
+                                                    'props': {
+                                                        'model': 'trakt_username',
+                                                        'label': 'Trakt 用户名',
+                                                        'placeholder': '如：your_trakt_username',
+                                                        'hint': '公开模式必填，对应 trakt.tv/users/{username}',
+                                                        'persistent-hint': True
+                                                    }
+                                                }]
+                                            },
+                                            {
+                                                'component': 'VCol',
+                                                'props': {'cols': 12, 'md': 4},
+                                                'content': [{
                                                     'component': 'VSwitch',
                                                     'props': {
                                                         'model': 'use_proxy',
@@ -396,11 +479,6 @@ class TraktSync(_PluginBase):
                                                         'persistent-hint': True
                                                     }
                                                 }]
-                                            },
-                                            {
-                                                'component': 'VCol',
-                                                'props': {'cols': 12, 'md': 8},
-                                                'content': []
                                             }
                                         ]
                                     },
@@ -426,8 +504,9 @@ class TraktSync(_PluginBase):
                                                     'component': 'VTextField',
                                                     'props': {
                                                         'model': 'client_secret',
-                                                        'label': 'Client Secret',
-                                                        'placeholder': '请输入Trakt应用的Client Secret'
+                                                        'label': 'Client Secret（设备授权模式必填）',
+                                                        'placeholder': '公开模式可留空',
+                                                        'type': 'password'
                                                     }
                                                 }]
                                             },
@@ -438,48 +517,29 @@ class TraktSync(_PluginBase):
                                         'content': [
                                             {
                                                 'component': 'VCol',
-                                                'props': {'cols': 12, 'md': 6},
+                                                'props': {'cols': 12, 'md': 4},
                                                 'content': [{
-                                                    'component': 'VTextField',
+                                                    'component': 'VSwitch',
                                                     'props': {
-                                                        'model': 'auth_code',
-                                                        'label': '授权码（Authorization Code）',
-                                                        'placeholder': '填写授权码后保存，将自动获取Token',
-                                                        'hint': '填写授权码后将自动获取并保存Refresh Token',
+                                                        'model': 'start_device_auth',
+                                                        'label': '发起设备授权',
+                                                        'hint': '设备模式下开启并保存后，将生成激活码并在通知与详情页展示',
                                                         'persistent-hint': True
                                                     }
                                                 }]
                                             },
                                             {
                                                 'component': 'VCol',
-                                                'props': {'cols': 12, 'md': 6},
+                                                'props': {'cols': 12, 'md': 8},
                                                 'content': [{
                                                     'component': 'VTextField',
                                                     'props': {
                                                         'model': 'refresh_token',
-                                                        'label': 'Refresh Token（可选）',
-                                                        'placeholder': '自动获取，也可手动填写',
-                                                        'hint': '通过授权码自动获取，或手动填写',
-                                                        'persistent-hint': True
-                                                    }
-                                                }]
-                                            },
-                                        ]
-                                    },
-                                    {
-                                        'component': 'VRow',
-                                        'content': [
-                                            {
-                                                'component': 'VCol',
-                                                'props': {'cols': 12},
-                                                'content': [{
-                                                    'component': 'VTextField',
-                                                    'props': {
-                                                        'model': 'moviepilot_url',
-                                                        'label': 'MoviePilot访问域名（可选）',
-                                                        'placeholder': 'https://your-domain.com',
-                                                        'hint': '填写后可实现自动授权，免去手动填写授权码的步骤',
-                                                        'persistent-hint': True
+                                                        'label': 'Refresh Token（设备模式自动获取，可选）',
+                                                        'placeholder': '通过设备授权自动保存',
+                                                        'hint': '完成设备授权后自动写入；Token 有效期约 24 小时，过期前将自动动态刷新',
+                                                        'persistent-hint': True,
+                                                        'type': 'password'
                                                     }
                                                 }]
                                             },
@@ -496,16 +556,12 @@ class TraktSync(_PluginBase):
                                                     'props': {
                                                         'type': 'info',
                                                         'variant': 'tonal',
-                                                        'text': 'Trakt配置说明：\n'
-                                                               '1. 前往 https://trakt.tv/oauth/applications/new 创建应用\n'
-                                                               '   • 如果填写了MoviePilot访问域名：Redirect URI填写 http(s)://your-domain.com/api/v1/plugin/traktsync/auth\n'
-                                                               '   • 如果未填写域名：Redirect URI填写 urn:ietf:wg:oauth:2.0:oob\n'
-                                                               '2. 填写 Client ID 和 Client Secret 后保存，日志中会输出授权链接\n'
-                                                               '3. 访问授权链接进行授权\n'
-                                                               '   • 如果配置了域名：授权后会自动完成，无需手动操作\n'
-                                                               '   • 如果未配置域名：复制授权码填入【授权码】字段或使用 /trakt_code 命令提交\n'
-                                                               '4. Token 有效期 90 天，过期前会自动刷新（每 72 小时检查一次）\n'
-                                                               '5. Token失效时会收到通知，使用 /trakt_code 命令提交新授权码'
+                                                        'text': 'Trakt配置说明（双模式）：\n'
+                                                               '1. 前往 https://trakt.tv/oauth/applications/new 创建应用获取 Client ID（Redirect URI 可填任意占位如 http://localhost）\n'
+                                                               '2. 【公开模式（默认，推荐）】选择公开模式，仅需填写 Client ID 与 Trakt 用户名（需在 Trakt 隐私设置中保持个人资料公开），保存后可调用 /verify_public 验证\n'
+                                                               '3. 【设备授权模式（私密列表）】选择设备模式，填写 Client ID 和 Client Secret，开启「发起设备授权」并保存（或使用 /trakt_auth 命令）\n'
+                                                               '4. 按日志/通知/详情页提示访问 https://trakt.tv/activate 并输入设备激活码，插件会自动轮询获取 Token\n'
+                                                               '5. Trakt OAuth Token 有效期约 24 小时，插件会基于 created_at + expires_in 在剩余时间不足阈值时自动刷新'
                                                     }
                                                 }]
                                             }
@@ -525,12 +581,13 @@ class TraktSync(_PluginBase):
             "sync_type": "all",
             "add_and_enable": True,
             "use_proxy": False,
+            "auth_mode": "public",
+            "trakt_username": "",
             "client_id": "",
             "client_secret": "",
-            "auth_code": "",
+            "start_device_auth": False,
             "refresh_token": "",
             "custom_lists": "",
-            "moviepilot_url": "",
             "_tabs": "sync_tab"
         }
 
@@ -845,6 +902,33 @@ class TraktSync(_PluginBase):
             }
         ]
 
+        # 如果有等待激活的设备授权码，在顶部展示激活指引
+        if (
+            self._auth_mode == "device"
+            and self._user_code
+            and self._verification_url
+            and (not self._device_expires_at or time.time() < self._device_expires_at)
+        ):
+            parsed_verify = urlparse(self._verification_url)
+            safe_verify_url = self._verification_url if parsed_verify.scheme == "https" else "https://trakt.tv/activate"
+            header_elements.insert(0, {
+                'component': 'VRow',
+                'props': {'class': 'mb-3'},
+                'content': [{
+                    'component': 'VCol',
+                    'props': {'cols': 12},
+                    'content': [{
+                        'component': 'VAlert',
+                        'props': {
+                            'type': 'warning',
+                            'variant': 'tonal',
+                            'title': '等待完成 Trakt 设备授权',
+                            'text': f'请在浏览器打开 {safe_verify_url} 并输入激活码：{self._user_code}'
+                        }
+                    }]
+                }]
+            })
+
         # 如果没有历史记录
         if not historys:
             return header_elements + [
@@ -866,9 +950,11 @@ class TraktSync(_PluginBase):
             title = history.get("title")
             poster = history.get("poster")
             mtype = history.get("type")
+            season = history.get("season")
             source = history.get("source", "watchlist")
             time_str = history.get("time")
             tmdbid = history.get("tmdbid")
+            tmdb_type = self._get_tmdb_type(mtype)
             action = "下载" if history.get("action") == "download" else "订阅" if history.get("action") == "subscribe" \
                 else "添加" if history.get("action") == "add" else "存在" if history.get("action") == "exist" else history.get("action")
 
@@ -877,6 +963,13 @@ class TraktSync(_PluginBase):
                 display_type = mtype
             else:
                 display_type = source
+
+            delete_params: Dict[str, Any] = {'tmdbid': tmdbid}
+            if mtype:
+                delete_params['mtype'] = mtype
+            if season is not None:
+                delete_params['season'] = season
+
             contents.append(
                 {
                     'component': 'VCard',
@@ -890,10 +983,7 @@ class TraktSync(_PluginBase):
                                 'click': {
                                     'api': 'plugin/TraktSync/delete_history',
                                     'method': 'get',
-                                    'params': {
-                                        'tmdbid': tmdbid,
-                                        'apikey': settings.API_TOKEN
-                                    }
+                                    'params': delete_params
                                 }
                             },
                         },
@@ -931,7 +1021,7 @@ class TraktSync(_PluginBase):
                                                 {
                                                     'component': 'a',
                                                     'props': {
-                                                        'href': f"https://www.themoviedb.org/{mtype.lower()}/{tmdbid}",
+                                                        'href': f"https://www.themoviedb.org/{tmdb_type}/{tmdbid}",
                                                         'target': '_blank'
                                                     },
                                                     'text': title
@@ -981,14 +1071,14 @@ class TraktSync(_PluginBase):
         """注册常驻定时服务"""
         services = []
 
-        # Token 自动刷新服务（每72小时检查一次，提前7天自动刷新）
-        if self._enabled and self._refresh_token:
+        # Token 自动刷新服务（仅设备授权模式启用，每小时检查一次动态阈值）
+        if self._enabled and self._auth_mode == "device" and self._refresh_token:
             services.append({
                 "id": "TraktTokenRefresh",
                 "name": "Trakt Token自动刷新",
                 "trigger": "interval",
                 "func": self.__refresh_access_token,
-                "kwargs": {"hours": 72}
+                "kwargs": {"hours": 1}
             })
 
         # 同步服务
@@ -1026,12 +1116,12 @@ class TraktSync(_PluginBase):
                 }
             },
             {
-                "cmd": "/trakt_code",
+                "cmd": "/trakt_auth",
                 "event": EventType.PluginAction,
-                "desc": "提交Trakt授权码",
+                "desc": "发起Trakt设备授权",
                 "category": "订阅",
                 "data": {
-                    "action": "trakt_code"
+                    "action": "trakt_auth"
                 }
             }
         ]
@@ -1045,43 +1135,44 @@ class TraktSync(_PluginBase):
                 return
 
             action = event_data.get("action")
-            if action not in ["trakt_sync", "trakt_code"]:
+            if action not in ["trakt_sync", "trakt_auth"]:
                 return
 
-            # 提交授权码
-            if action == "trakt_code":
-                args = event_data.get("args")
-                if not args:
+            # 发起设备授权
+            if action == "trakt_auth":
+                channel = event_data.get("channel")
+                user = event_data.get("user")
+                if self._auth_mode != "device":
                     self.post_message(
-                        channel=event_data.get("channel"),
-                        title="请提供授权码",
-                        text="使用方式: /trakt_code 授权码",
-                        userid=event_data.get("user")
+                        channel=channel,
+                        title="Trakt当前为公开模式",
+                        text="公开模式无需 OAuth 设备授权，仅需配置 Client ID 与 Trakt 用户名；如需授权请先切换为设备授权模式。",
+                        userid=user
                     )
                     return
 
-                logger.info(f"收到授权码，开始获取Token ...")
-                self.post_message(
-                    channel=event_data.get("channel"),
-                    title="正在处理授权码 ...",
-                    userid=event_data.get("user")
-                )
-
-                # 保存授权码并获取token
-                self._auth_code = args.strip()
-                if self.__get_token_from_code():
+                if not self._client_id or not self._client_secret:
                     self.post_message(
-                        channel=event.event_data.get("channel"),
-                        title="授权成功",
-                        text=f"Token已更新，有效期至 {self._token_expires_at.strftime('%Y-%m-%d %H:%M:%S')}",
-                        userid=event.event_data.get("user")
+                        channel=channel,
+                        title="发起设备授权失败",
+                        text="请先在插件配置中填写 Client ID 和 Client Secret",
+                        userid=user
+                    )
+                    return
+
+                if self.__start_device_flow_async():
+                    self.post_message(
+                        channel=channel,
+                        title="请在 Trakt 页面完成设备授权",
+                        text=f"访问链接：{self._verification_url}\n输入激活码：{self._user_code}",
+                        userid=user
                     )
                 else:
                     self.post_message(
-                        channel=event.event_data.get("channel"),
-                        title="授权失败",
-                        text="获取Token失败，请检查授权码是否正确",
-                        userid=event.event_data.get("user")
+                        channel=channel,
+                        title="发起设备授权失败",
+                        text="请求 Trakt Device Code 失败，请检查网络、代理或 Client ID 配置",
+                        userid=user
                     )
                 return
 
@@ -1122,13 +1213,29 @@ class TraktSync(_PluginBase):
                 "path": "/delete_history",
                 "endpoint": self.delete_history,
                 "methods": ["GET"],
+                "auth": "bear",
                 "summary": "删除Trakt同步历史记录"
             },
             {
-                "path": "/auth",
-                "endpoint": self.api_auth,
-                "methods": ["GET"],
-                "summary": "Trakt OAuth授权回调"
+                "path": "/verify_public",
+                "endpoint": self.api_verify_public,
+                "methods": ["GET", "POST"],
+                "auth": "bear",
+                "summary": "验证Trakt公开用户名与Client ID连通性"
+            },
+            {
+                "path": "/device/code",
+                "endpoint": self.api_device_code,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "请求Trakt OAuth Device Code"
+            },
+            {
+                "path": "/device/token",
+                "endpoint": self.api_device_token,
+                "methods": ["POST"],
+                "auth": "bear",
+                "summary": "轮询Trakt OAuth Device Token"
             }
         ]
 
@@ -1149,9 +1256,41 @@ class TraktSync(_PluginBase):
         """
         return settings.PROXY if self._use_proxy else None
 
+    @staticmethod
+    def _get_tmdb_type(mtype: Any) -> str:
+        """Map MoviePilot media type values to TMDB URL path segments ('movie' or 'tv')."""
+        if isinstance(mtype, MediaType):
+            return "movie" if mtype == MediaType.MOVIE else "tv"
+        val = str(mtype or "").strip()
+        if val in ("电影", MediaType.MOVIE.value) or val.lower() == "movie":
+            return "movie"
+        if val in ("电视剧", MediaType.TV.value) or val.lower() in ("tv", "show", "series"):
+            return "tv"
+        return "movie"
+
+    @staticmethod
+    def _normalize_mtype_value(mtype: Any) -> Optional[str]:
+        """Normalize media type labels into MoviePilot canonical MediaType values ('电影' / '电视剧')."""
+        if mtype is None or mtype == "":
+            return None
+        if isinstance(mtype, MediaType):
+            return mtype.value
+        val = str(mtype).strip()
+        if val in ("电影", MediaType.MOVIE.value) or val.lower() == "movie":
+            return MediaType.MOVIE.value
+        if val in ("电视剧", MediaType.TV.value) or val.lower() in ("tv", "show", "series"):
+            return MediaType.TV.value
+        return val
+
     def stop_service(self):
         """停止服务"""
         try:
+            if self._device_poll_stop:
+                self._device_poll_stop.set()
+            if self._device_poll_thread and self._device_poll_thread.is_alive():
+                self._device_poll_thread.join(timeout=2)
+            self._device_poll_thread = None
+            self._device_poll_stop = None
             if self._scheduler:
                 self._scheduler.remove_all_jobs()
                 if self._scheduler.running:
@@ -1164,20 +1303,126 @@ class TraktSync(_PluginBase):
     # 核心同步逻辑
     # ────────────────────────────────────────────────────────────────
 
+    def __ensure_auth_ready(self, require_username_for_public: bool = True) -> bool:
+        """Validate active auth_mode credentials and refresh OAuth token if in device mode."""
+        if self._auth_mode == "public":
+            if not self._client_id:
+                logger.error("Trakt公开模式配置不完整：缺少 Client ID")
+                return False
+            if require_username_for_public and not self._trakt_username:
+                logger.error("Trakt公开模式配置不完整：缺少 Trakt 用户名")
+                return False
+            return True
+
+        if not self._client_id or not self._client_secret or not (self._refresh_token or self._access_token):
+            logger.error("Trakt设备授权模式配置不完整，请检查 Client ID、Client Secret 并完成设备授权")
+            return False
+
+        if not self.__refresh_access_token():
+            logger.error("Trakt access token刷新失败，同步终止")
+            return False
+        return True
+
+    def __watchlist_urls(self) -> Tuple[str, str, str]:
+        """Return watchlist endpoints based on the configured auth_mode."""
+        if self._auth_mode == "public":
+            encoded_user = quote(self._trakt_username.strip(), safe="")
+            return (
+                f"{self._api_base}/users/{encoded_user}/watchlist/movies",
+                f"{self._api_base}/users/{encoded_user}/watchlist/shows",
+                f"{self._api_base}/users/{encoded_user}/watchlist/seasons",
+            )
+        return (
+            self._watchlist_movies_url,
+            self._watchlist_shows_url,
+            self._watchlist_seasons_url,
+        )
+
+    def __process_custom_lists(self, history: List[dict], stats: dict, new_subscribe_ids: List[int]):
+        """Fetch and sync all configured custom lists, supporting movie, show, and season items."""
+        list_configs = self._custom_lists.split(",")
+
+        for list_config in list_configs:
+            list_config = list_config.strip()
+            if not list_config:
+                continue
+
+            username, list_id = self.__parse_list_config(list_config)
+            if not username or not list_id:
+                logger.error(f"无效的列表配置: {list_config}")
+                stats["errors"] += 1
+                continue
+
+            logger.info(f"同步自定义列表: {username}/{list_id}")
+
+            items = self.__get_custom_list_items(username, list_id)
+            if not items:
+                logger.warning(f"未获取到列表内容: {username}/{list_id}")
+                continue
+
+            logger.info(f"获取到 {len(items)} 个列表项")
+            list_source = f"{username}/{list_id}"
+
+            for item in items:
+                try:
+                    item_type = item.get("type")
+
+                    if item_type == "movie":
+                        movie_data = item.get("movie", {})
+                        result = self.__sync_movie(movie_data, history, source=list_source)
+                        if result:
+                            if result.get("is_new"):
+                                stats["movies_added"] += 1
+                                if result.get("subscribe_id"):
+                                    new_subscribe_ids.append(result["subscribe_id"])
+                            else:
+                                stats["movies_exists"] += 1
+                            history.append(result.get("history"))
+
+                    elif item_type == "show":
+                        show_data = item.get("show", {})
+                        result = self.__sync_show(show_data, history, source=list_source)
+                        if result:
+                            if result.get("is_new"):
+                                stats["shows_added"] += 1
+                                if result.get("subscribe_id"):
+                                    new_subscribe_ids.append(result["subscribe_id"])
+                            else:
+                                stats["shows_exists"] += 1
+                            history.append(result.get("history"))
+
+                    elif item_type == "season":
+                        show_data = item.get("show", {})
+                        season_data = item.get("season") or {}
+                        season_number = season_data.get("number")
+                        if season_number is None:
+                            logger.debug(f"跳过缺少季号的列表项: {show_data.get('title')}")
+                            continue
+                        result = self.__sync_season(show_data, int(season_number), history, source=list_source)
+                        if result:
+                            if result.get("is_new"):
+                                stats["shows_added"] += 1
+                                if result.get("subscribe_id"):
+                                    new_subscribe_ids.append(result["subscribe_id"])
+                            else:
+                                stats["shows_exists"] += 1
+                            history.append(result.get("history"))
+
+                    else:
+                        logger.debug(f"跳过未知项目类型: {item_type}")
+
+                except Exception as e:
+                    logger.error(f"同步列表项失败: {str(e)}")
+                    stats["errors"] += 1
+
     def sync(self):
         """
         同步Trakt想看列表
         """
-        if not self._client_id or not self._client_secret or not self._refresh_token:
-            logger.error("Trakt配置不完整，请检查Client ID、Client Secret和Refresh Token")
+        if not self.__ensure_auth_ready(require_username_for_public=True):
             return
 
-        # 刷新 access token
-        if not self.__refresh_access_token():
-            logger.error("Trakt access token刷新失败，同步终止")
-            return
-
-        logger.info("开始同步Trakt想看列表...")
+        logger.info(f"开始同步Trakt想看列表（模式：{self._auth_mode}）...")
 
         # 读取历史记录
         history: List[dict] = self.get_data('history') or []
@@ -1204,7 +1449,6 @@ class TraktSync(_PluginBase):
                                     new_subscribe_ids.append(result["subscribe_id"])
                             else:
                                 stats["movies_exists"] += 1
-                            # 添加到历史记录
                             history.append(result.get("history"))
                     except Exception as e:
                         logger.error(f"同步电影失败: {str(e)}")
@@ -1226,7 +1470,6 @@ class TraktSync(_PluginBase):
                                     new_subscribe_ids.append(result["subscribe_id"])
                             else:
                                 stats["shows_exists"] += 1
-                            # 添加到历史记录
                             history.append(result.get("history"))
                     except Exception as e:
                         logger.error(f"同步剧集失败: {str(e)}")
@@ -1240,8 +1483,10 @@ class TraktSync(_PluginBase):
                 for item in seasons:
                     try:
                         show_data = item.get("show", {})
-                        season_number = item.get("season", {}).get("number")
-                        result = self.__sync_season(show_data, season_number, history, source="watchlist")
+                        season_number = (item.get("season") or {}).get("number")
+                        if season_number is None:
+                            continue
+                        result = self.__sync_season(show_data, int(season_number), history, source="watchlist")
                         if result:
                             if result.get("is_new"):
                                 stats["shows_added"] += 1
@@ -1249,7 +1494,6 @@ class TraktSync(_PluginBase):
                                     new_subscribe_ids.append(result["subscribe_id"])
                             else:
                                 stats["shows_exists"] += 1
-                            # 添加到历史记录
                             history.append(result.get("history"))
                     except Exception as e:
                         logger.error(f"同步单季失败: {str(e)}")
@@ -1258,68 +1502,7 @@ class TraktSync(_PluginBase):
         # 同步自定义列表
         if self._custom_lists:
             logger.info("开始同步Trakt自定义列表...")
-            list_configs = self._custom_lists.split(",")
-
-            for list_config in list_configs:
-                list_config = list_config.strip()
-                if not list_config:
-                    continue
-
-                # 解析列表配置
-                username, list_id = self.__parse_list_config(list_config)
-                if not username or not list_id:
-                    logger.error(f"无效的列表配置: {list_config}")
-                    stats["errors"] += 1
-                    continue
-
-                logger.info(f"同步自定义列表: {username}/{list_id}")
-
-                # 获取列表内容
-                items = self.__get_custom_list_items(username, list_id)
-                if not items:
-                    logger.warning(f"未获取到列表内容: {username}/{list_id}")
-                    continue
-
-                logger.info(f"获取到 {len(items)} 个列表项")
-
-                # 列表名称作为来源
-                list_source = f"{username}/{list_id}"
-
-                # 处理列表项（自定义列表全同步，不受Watchlist同步类型限制）
-                for item in items:
-                    try:
-                        item_type = item.get("type")
-
-                        if item_type == "movie":
-                            movie_data = item.get("movie", {})
-                            result = self.__sync_movie(movie_data, history, source=list_source)
-                            if result:
-                                if result.get("is_new"):
-                                    stats["movies_added"] += 1
-                                    if result.get("subscribe_id"):
-                                        new_subscribe_ids.append(result["subscribe_id"])
-                                else:
-                                    stats["movies_exists"] += 1
-                                history.append(result.get("history"))
-
-                        elif item_type == "show":
-                            show_data = item.get("show", {})
-                            result = self.__sync_show(show_data, history, source=list_source)
-                            if result:
-                                if result.get("is_new"):
-                                    stats["shows_added"] += 1
-                                    if result.get("subscribe_id"):
-                                        new_subscribe_ids.append(result["subscribe_id"])
-                                else:
-                                    stats["shows_exists"] += 1
-                                history.append(result.get("history"))
-
-                        else:
-                            logger.debug(f"跳过未知项目类型: {item_type}")
-
-                    except Exception as e:
-                        logger.error(f"同步列表项失败: {str(e)}")
-                        stats["errors"] += 1
+            self.__process_custom_lists(history, stats, new_subscribe_ids)
 
         # 修正本次新增订阅的状态（等待异步事件处理完毕后统一修正）
         if new_subscribe_ids:
@@ -1342,75 +1525,239 @@ class TraktSync(_PluginBase):
                    f"已存在剧集 {stats['shows_exists']} 部，"
                    f"错误 {stats['errors']} 个")
 
-    def __get_token_from_code(self) -> bool:
-        """
-        使用授权码获取 access token 和 refresh token
-        :return: 是否成功
-        """
-        if not self._auth_code or not self._client_id or not self._client_secret:
-            logger.error("授权码、Client ID或Client Secret为空")
-            return False
+    def __clear_device_flow_state(self):
+        self._device_code = ""
+        self._user_code = ""
+        self._verification_url = ""
+        self._device_expires_at = None
+        self._device_interval = 5
 
+    def __save_token_data(self, token_data: dict):
+        """Store OAuth tokens and compute expiry from created_at + expires_in."""
+        self._access_token = str(token_data.get("access_token") or "")
+        new_refresh = token_data.get("refresh_token")
+        if new_refresh:
+            self._refresh_token = str(new_refresh)
+
+        now_ts = int(time.time())
+        raw_created = token_data.get("created_at")
         try:
-            # 根据是否配置了域名选择redirect_uri
-            if self._moviepilot_url:
-                base_url = self._moviepilot_url.rstrip('/')
-                redirect_uri = f"{base_url}/api/v1/plugin/traktsync/auth"
-            else:
-                redirect_uri = "urn:ietf:wg:oauth:2.0:oob"
+            created_at = int(raw_created) if raw_created is not None else now_ts
+        except (TypeError, ValueError):
+            created_at = now_ts
 
-            # 发起 token 请求
-            response = RequestUtils(
-                headers={"Content-Type": "application/json"},
-                proxies=self.__get_proxies()
-            ).post_res(
-                url=self._oauth_url,
-                json={
-                    "code": self._auth_code,
-                    "client_id": self._client_id,
-                    "client_secret": self._client_secret,
-                    "redirect_uri": redirect_uri,
-                    "grant_type": "authorization_code"
-                }
-            )
+        raw_expires_in = token_data.get("expires_in")
+        try:
+            expires_in = int(raw_expires_in) if raw_expires_in is not None else 86400
+        except (TypeError, ValueError):
+            expires_in = 86400
 
-            if not response or response.status_code != 200:
-                logger.error(f"获取Token失败: {response.status_code if response else 'No response'}")
-                if response:
-                    logger.error(f"响应内容: {response.text}")
-                return False
+        self._token_created_at = created_at
+        self._token_expires_in = expires_in
+        self._token_expires_at = datetime.datetime.fromtimestamp(created_at + expires_in, tz=pytz.UTC)
 
-            token_data = response.json()
-            self._access_token = token_data.get("access_token")
-            self._refresh_token = token_data.get("refresh_token")
-            expires_in = token_data.get("expires_in", 7776000)  # Trakt默认90天
-
-            # 计算过期时间
-            self._token_expires_at = datetime.datetime.now(tz=pytz.UTC) + datetime.timedelta(seconds=expires_in)
-
-            logger.info(f"Token获取成功，有效期至 {self._token_expires_at.isoformat()}")
+    def __needs_token_refresh(self, now_ts: Optional[float] = None) -> bool:
+        """Return True if access token is missing or remaining lifetime < max(3600, int(expires_in * 0.15))."""
+        if not self._access_token:
+            return True
+        current_ts = time.time() if now_ts is None else float(now_ts)
+        if self._token_created_at is not None and self._token_expires_in is not None:
+            expires_ts = int(self._token_created_at) + int(self._token_expires_in)
+            expires_in = int(self._token_expires_in)
+        elif self._token_expires_at is not None:
+            expires_dt = self._token_expires_at
+            if expires_dt.tzinfo is None:
+                expires_dt = expires_dt.replace(tzinfo=pytz.UTC)
+            expires_ts = expires_dt.timestamp()
+            expires_in = int(self._token_expires_in or 86400)
+        else:
             return True
 
+        remaining = expires_ts - current_ts
+        threshold = max(3600, int(expires_in * 0.15))
+        return remaining < threshold
+
+    def __request_device_code(self) -> Tuple[bool, Dict[str, Any]]:
+        """Request a Trakt OAuth Device Code (POST /oauth/device/code)."""
+        if not self._client_id:
+            return False, {"message": "缺少 Client ID"}
+        try:
+            response = RequestUtils(
+                headers={
+                    "Content-Type": "application/json",
+                    "trakt-api-version": self._api_version,
+                    "trakt-api-key": self._client_id,
+                },
+                proxies=self.__get_proxies(),
+            ).post_res(
+                url=self._device_code_url,
+                json={"client_id": self._client_id},
+            )
+            if not response or response.status_code != 200:
+                status = response.status_code if response else "No response"
+                logger.error(f"获取 Trakt Device Code 失败: {status}")
+                return False, {"message": f"请求设备码失败: HTTP {status}"}
+
+            data = response.json() or {}
+            device_code = str(data.get("device_code") or "")
+            user_code = str(data.get("user_code") or "")
+            verification_url = str(data.get("verification_url") or "https://trakt.tv/activate")
+            if urlparse(verification_url).scheme != "https":
+                verification_url = "https://trakt.tv/activate"
+            expires_in = int(data.get("expires_in") or 600)
+            interval = max(1, int(data.get("interval") or 5))
+
+            if not device_code or not user_code:
+                return False, {"message": "Trakt 返回设备码数据不完整"}
+
+            self._device_code = device_code
+            self._user_code = user_code
+            self._verification_url = verification_url
+            self._device_expires_at = time.time() + expires_in
+            self._device_interval = interval
+            self.__update_config()
+
+            logger.info("=" * 60)
+            logger.info(f"请访问 {verification_url} 并输入设备激活码：{user_code}（有效期 {expires_in} 秒）")
+            logger.info("=" * 60)
+
+            return True, {
+                "user_code": user_code,
+                "verification_url": verification_url,
+                "expires_in": expires_in,
+                "interval": interval,
+            }
         except Exception as e:
-            logger.error(f"获取Token异常: {str(e)}")
+            logger.error(f"请求 Trakt Device Code 异常: {str(e)}")
+            return False, {"message": "请求设备码异常"}
+
+    def __poll_device_token_once(self) -> Tuple[str, str]:
+        """Poll Trakt OAuth Device Token once (POST /oauth/device/token)."""
+        if not self._device_code or not self._client_id or not self._client_secret:
+            return "error", "缺少 device_code、Client ID 或 Client Secret"
+        try:
+            response = RequestUtils(
+                headers={
+                    "Content-Type": "application/json",
+                    "trakt-api-version": self._api_version,
+                    "trakt-api-key": self._client_id,
+                },
+                proxies=self.__get_proxies(),
+            ).post_res(
+                url=self._device_token_url,
+                json={
+                    "code": self._device_code,
+                    "client_id": self._client_id,
+                    "client_secret": self._client_secret,
+                },
+            )
+            if not response:
+                return "error", "无响应"
+
+            status = response.status_code
+            if status == 200:
+                token_data = response.json() or {}
+                self.__save_token_data(token_data)
+                self.__clear_device_flow_state()
+                self.__update_config()
+                logger.info(f"Trakt 设备授权成功！Token 有效期至 {self._token_expires_at.isoformat()}")
+                if self._notify:
+                    self.post_message(
+                        mtype=NotificationType.SiteMessage,
+                        title="Trakt设备授权成功",
+                        text=f"授权完成，Token 有效期至 {self._token_expires_at.strftime('%Y-%m-%d %H:%M:%S')}",
+                    )
+                return "authorized", "设备授权成功"
+
+            if status == 400:
+                return "pending", "等待用户在 Trakt 页面输入激活码完成授权"
+            if status == 404:
+                self.__clear_device_flow_state()
+                self.__update_config()
+                return "invalid", "设备码无效或不存在，请重新发起授权"
+            if status == 409:
+                self.__clear_device_flow_state()
+                self.__update_config()
+                return "conflict", "设备码已被使用，请重新发起授权"
+            if status == 410:
+                self.__clear_device_flow_state()
+                self.__update_config()
+                return "expired", "设备码已过期，请重新发起授权"
+            if status == 418:
+                self.__clear_device_flow_state()
+                self.__update_config()
+                return "denied", "用户已拒绝授权"
+            if status == 429:
+                retry_after = None
+                if hasattr(response, "headers") and response.headers:
+                    retry_after = response.headers.get("Retry-After")
+                try:
+                    self._device_interval = max(self._device_interval + 2, int(retry_after)) if retry_after else self._device_interval * 2
+                except (TypeError, ValueError):
+                    self._device_interval = min(60, self._device_interval * 2)
+                return "slow_down", f"轮询过快，已调整间隔为 {self._device_interval} 秒"
+
+            return "error", f"轮询失败: HTTP {status}"
+        except Exception as e:
+            logger.error(f"轮询 Trakt Device Token 异常: {str(e)}")
+            return "error", "轮询异常"
+
+    def __start_device_flow_async(self) -> bool:
+        """Initiate Device Flow and poll in a stoppable background daemon thread."""
+        ok, info = self.__request_device_code()
+        if not ok:
             return False
 
-    def __refresh_access_token(self) -> bool:
+        if self._notify:
+            self.post_message(
+                mtype=NotificationType.SiteMessage,
+                title="Trakt设备授权码已生成",
+                text=f"请在 {info['expires_in']} 秒内访问 {info['verification_url']} 并输入激活码：{info['user_code']}",
+            )
+
+        if self._device_poll_stop:
+            self._device_poll_stop.set()
+        stop_event = threading.Event()
+        self._device_poll_stop = stop_event
+
+        def _poll_loop():
+            while not stop_event.is_set():
+                if self._device_expires_at and time.time() >= self._device_expires_at:
+                    self.__clear_device_flow_state()
+                    self.__update_config()
+                    logger.warning("Trakt 设备授权码已过期，停止轮询")
+                    break
+                wait_seconds = max(1, int(self._device_interval or 5))
+                if stop_event.wait(wait_seconds):
+                    break
+                state, _ = self.__poll_device_token_once()
+                if state in ("authorized", "invalid", "conflict", "expired", "denied"):
+                    break
+
+        thread = threading.Thread(target=_poll_loop, name="TraktDevicePoll", daemon=True)
+        self._device_poll_thread = thread
+        thread.start()
+        return True
+
+    def __refresh_access_token(self, force: bool = False) -> bool:
         """
-        刷新 Trakt access token
+        刷新 Trakt access token（基于 created_at + expires_in 动态判断剩余寿命）
         :return: 是否成功
         """
-        # 检查 token 是否需要刷新（提前7天刷新）
-        if self._access_token and self._token_expires_at:
-            now = datetime.datetime.now(tz=pytz.UTC)
-            if self._token_expires_at > now + datetime.timedelta(days=7):
-                logger.debug("Access token未过期，无需刷新")
-                return True
+        if self._auth_mode != "device":
+            return True
+
+        if not force and not self.__needs_token_refresh():
+            logger.debug("Access token未接近过期阈值，无需刷新")
+            return True
+
+        if not self._refresh_token or not self._client_id or not self._client_secret:
+            logger.error("缺乏 Refresh Token 或应用密钥，无法刷新 Token")
+            return False
 
         logger.info("正在刷新Trakt access token...")
 
         try:
-            # 发起 token refresh 请求
             response = RequestUtils(
                 headers={"Content-Type": "application/json"},
                 proxies=self.__get_proxies()
@@ -1420,7 +1767,6 @@ class TraktSync(_PluginBase):
                     "refresh_token": self._refresh_token,
                     "client_id": self._client_id,
                     "client_secret": self._client_secret,
-                    "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
                     "grant_type": "refresh_token"
                 }
             )
@@ -1428,79 +1774,30 @@ class TraktSync(_PluginBase):
             if not response or response.status_code != 200:
                 error_msg = f"Token刷新失败: {response.status_code if response else 'No response'}"
                 logger.error(error_msg)
-                if response:
-                    logger.error(f"响应内容: {response.text}")
 
-                # 发送通知
                 if self._notify:
-                    # 根据是否配置了域名选择redirect_uri和提示信息
-                    if self._moviepilot_url:
-                        base_url = self._moviepilot_url.rstrip('/')
-                        redirect_uri = f"{base_url}/api/v1/plugin/traktsync/auth"
-                        auth_url = f"https://trakt.tv/oauth/authorize?response_type=code&client_id={self._client_id}&redirect_uri={redirect_uri}"
-                        self.post_message(
-                            mtype=NotificationType.SiteMessage,
-                            title="Trakt Token失效",
-                            text=f"Token已失效，需要重新授权\n"
-                                 f"点击链接进行授权（会自动完成）:\n{auth_url}"
-                        )
-                    else:
-                        redirect_uri = "urn:ietf:wg:oauth:2.0:oob"
-                        auth_url = f"https://trakt.tv/oauth/authorize?response_type=code&client_id={self._client_id}&redirect_uri={redirect_uri}"
-                        self.post_message(
-                            mtype=NotificationType.SiteMessage,
-                            title="Trakt Token失效",
-                            text=f"Token已失效，需要重新授权\n"
-                                 f"1. 访问授权链接获取授权码:\n{auth_url}\n"
-                                 f"2. 使用命令提交授权码:\n/trakt_code 授权码"
-                        )
+                    self.post_message(
+                        mtype=NotificationType.SiteMessage,
+                        title="Trakt Token失效",
+                        text="Token已失效，请在插件配置开启「发起设备授权」或发送 /trakt_auth 重新授权"
+                    )
                 return False
 
-            token_data = response.json()
-            self._access_token = token_data.get("access_token")
-            new_refresh_token = token_data.get("refresh_token")
-            expires_in = token_data.get("expires_in", 7776000)  # Trakt默认90天
-
-            # 更新 refresh token（如果返回了新的）
-            if new_refresh_token:
-                self._refresh_token = new_refresh_token
-
-            # 计算过期时间
-            self._token_expires_at = datetime.datetime.now(tz=pytz.UTC) + datetime.timedelta(seconds=expires_in)
-
-            # 持久化配置
+            token_data = response.json() or {}
+            self.__save_token_data(token_data)
             self.__update_config()
 
             logger.info(f"Access token刷新成功，有效期至 {self._token_expires_at.isoformat()}")
             return True
 
         except Exception as e:
-            error_msg = f"Token刷新异常: {str(e)}"
-            logger.error(error_msg)
-
-            # 发送通知
+            logger.error(f"Token刷新异常: {str(e)}")
             if self._notify:
-                # 根据是否配置了域名选择redirect_uri和提示信息
-                if self._moviepilot_url:
-                    base_url = self._moviepilot_url.rstrip('/')
-                    redirect_uri = f"{base_url}/api/v1/plugin/traktsync/auth"
-                    auth_url = f"https://trakt.tv/oauth/authorize?response_type=code&client_id={self._client_id}&redirect_uri={redirect_uri}"
-                    self.post_message(
-                        mtype=NotificationType.SiteMessage,
-                        title="Trakt Token失效",
-                        text=f"Token刷新失败，需要重新授权\n"
-                             f"点击链接进行授权（会自动完成）:\n{auth_url}"
-                    )
-                else:
-                    redirect_uri = "urn:ietf:wg:oauth:2.0:oob"
-                    auth_url = f"https://trakt.tv/oauth/authorize?response_type=code&client_id={self._client_id}&redirect_uri={redirect_uri}"
-                    self.post_message(
-                        mtype=NotificationType.SiteMessage,
-                        title="Trakt Token失效",
-                        text=f"Token刷新失败，需要重新授权\n"
-                             f"1. 访问授权链接获取授权码:\n{auth_url}\n"
-                             f"2. 使用命令提交授权码:\n/trakt_code 授权码"
-                    )
+                self.post_message(
+                    mtype=NotificationType.SiteMessage,
+                    title="Trakt Token失效",
+                    text="Token刷新异常，请在插件配置开启「发起设备授权」或发送 /trakt_auth 重新授权"
+                )
             return False
 
     def __make_trakt_api_call(self, url: str, desc: str) -> Optional[List[dict]]:
@@ -1511,15 +1808,26 @@ class TraktSync(_PluginBase):
         :return: API响应数据
         """
         try:
+            headers = {
+                "Content-Type": "application/json",
+                "trakt-api-version": self._api_version,
+                "trakt-api-key": self._client_id,
+            }
+            if self._auth_mode == "device" and self._access_token:
+                headers["Authorization"] = f"Bearer {self._access_token}"
+
             response = RequestUtils(
-                headers={
-                    "Content-Type": "application/json",
-                    "trakt-api-version": self._api_version,
-                    "trakt-api-key": self._client_id,
-                    "Authorization": f"Bearer {self._access_token}"
-                },
+                headers=headers,
                 proxies=self.__get_proxies()
             ).get_res(url=url)
+
+            if response and response.status_code == 401 and self._auth_mode == "device" and self._refresh_token:
+                if self.__refresh_access_token(force=True):
+                    headers["Authorization"] = f"Bearer {self._access_token}"
+                    response = RequestUtils(
+                        headers=headers,
+                        proxies=self.__get_proxies()
+                    ).get_res(url=url)
 
             if not response or response.status_code != 200:
                 logger.error(f"获取{desc}失败: {response.status_code if response else 'No response'}")
@@ -1533,15 +1841,18 @@ class TraktSync(_PluginBase):
 
     def __get_watchlist_movies(self) -> Optional[List[dict]]:
         """获取Trakt想看电影列表"""
-        return self.__make_trakt_api_call(self._watchlist_movies_url, "想看电影")
+        movies_url, _, _ = self.__watchlist_urls()
+        return self.__make_trakt_api_call(movies_url, "想看电影")
 
     def __get_watchlist_shows(self) -> Optional[List[dict]]:
         """获取Trakt想看剧集列表（整剧）"""
-        return self.__make_trakt_api_call(self._watchlist_shows_url, "想看剧集（整剧）")
+        _, shows_url, _ = self.__watchlist_urls()
+        return self.__make_trakt_api_call(shows_url, "想看剧集（整剧）")
 
     def __get_watchlist_seasons(self) -> Optional[List[dict]]:
         """获取Trakt想看单季列表"""
-        return self.__make_trakt_api_call(self._watchlist_seasons_url, "想看单季")
+        _, _, seasons_url = self.__watchlist_urls()
+        return self.__make_trakt_api_call(seasons_url, "想看单季")
 
     def __get_custom_list_items(self, username: str, list_id: str) -> Optional[List[dict]]:
         """
@@ -1550,7 +1861,9 @@ class TraktSync(_PluginBase):
         :param list_id: 列表ID或slug
         :return: 列表项
         """
-        url = f"{self._api_base}/users/{username}/lists/{list_id}/items"
+        encoded_user = quote(username, safe="")
+        encoded_list = quote(list_id, safe="")
+        url = f"{self._api_base}/users/{encoded_user}/lists/{encoded_list}/items"
         return self.__make_trakt_api_call(url, f"自定义列表 {username}/{list_id}")
 
     def __sync_media(self, media_data: dict, media_type: MediaType, history: List[dict] = None, source: str = "watchlist") -> Optional[dict]:
@@ -1572,8 +1885,16 @@ class TraktSync(_PluginBase):
             logger.debug(f"{media_type_name} {title} ({year}) 缺少TMDB ID，跳过")
             return None
 
-        # 检查是否已处理过
-        if history and tmdb_id in [h.get("tmdbid") for h in history]:
+        # 检查是否已处理过（按 tmdbid + 媒体类型 + 整剧/电影去重）
+        if history and any(
+            h.get("tmdbid") == tmdb_id
+            and h.get("season") is None
+            and (
+                not h.get("type")
+                or self._normalize_mtype_value(h.get("type")) == media_type.value
+            )
+            for h in history
+        ):
             logger.debug(f"{media_type_name} {title} ({year}) 已处理过，跳过")
             return None
 
@@ -1593,6 +1914,7 @@ class TraktSync(_PluginBase):
         downloadchain = DownloadChain()
         exist_flag, no_exists = downloadchain.get_no_exists_info(meta=meta, mediainfo=mediainfo)
 
+        subscribe_id = None
         if exist_flag:
             exist_msg = "媒体库中已存在" if media_type == MediaType.MOVIE else "媒体库中已完整"
             logger.debug(f'{mediainfo.title_year} {exist_msg}')
@@ -1658,7 +1980,7 @@ class TraktSync(_PluginBase):
 
         # 检查是否已处理过（使用tmdb_id+season作为唯一标识）
         season_key = f"{tmdb_id}_S{season_number}"
-        if history and season_key in [f"{h.get('tmdbid')}_S{h.get('season', 0)}" for h in history if h.get('season')]:
+        if history and season_key in [f"{h.get('tmdbid')}_S{h.get('season')}" for h in history if h.get('season') is not None]:
             logger.debug(f"剧集 {title} ({year}) 第{season_number}季 已处理过，跳过")
             return None
 
@@ -1679,6 +2001,7 @@ class TraktSync(_PluginBase):
         downloadchain = DownloadChain()
         exist_flag, no_exists = downloadchain.get_no_exists_info(meta=meta, mediainfo=mediainfo)
 
+        subscribe_id = None
         if exist_flag:
             logger.debug(f'{mediainfo.title_year} 第{season_number}季 媒体库中已存在')
             action = "exist"
@@ -1840,16 +2163,16 @@ class TraktSync(_PluginBase):
         """
         from app import schemas
 
-        if apikey != settings.API_TOKEN:
+        if not settings.API_TOKEN or not hmac.compare_digest(str(apikey or ""), str(settings.API_TOKEN)):
             return schemas.Response(success=False, message="API密钥错误")
 
         try:
             logger.info(f"通过API触发{func_name}")
             func_callable(*args, **kwargs)
-            return schemas.Response(success=True, message=f"{func_name}任务已启动")
+            return schemas.Response(success=True, message=f"{html.escape(str(func_name))}任务已启动")
         except Exception as e:
             logger.error(f"API {func_name}失败: {str(e)}")
-            return schemas.Response(success=False, message=f"{func_name}失败: {str(e)}")
+            return schemas.Response(success=False, message=f"{html.escape(str(func_name))}失败: {html.escape(str(e))}")
 
     def api_sync(self, apikey: str):
         """API端点：触发同步"""
@@ -1859,107 +2182,102 @@ class TraktSync(_PluginBase):
         """API端点：触发自定义列表同步"""
         return self.__api_wrapper(apikey, "Trakt自定义列表同步", self.sync_custom_lists)
 
-    def api_auth(self, code: str = None):
-        """
-        API端点：接收Trakt OAuth授权回调
-        :param code: Trakt返回的授权码
-        :return: HTML响应
-        """
-        from starlette.responses import HTMLResponse
+    def api_verify_public(self, client_id: Optional[str] = None, trakt_username: Optional[str] = None):
+        """API端点：验证公开模式下的 Client ID 与 Trakt 用户名是否可访问公开 Watchlist"""
+        from app import schemas
 
-        if not code:
-            error_html = """
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <meta charset="UTF-8">
-                <title>Trakt授权失败</title>
-                <style>
-                    body { font-family: Arial, sans-serif; text-align: center; padding: 50px; }
-                    .error { color: #d32f2f; }
-                </style>
-            </head>
-            <body>
-                <h1 class="error">授权失败</h1>
-                <p>未收到授权码，请重试</p>
-            </body>
-            </html>
-            """
-            return HTMLResponse(content=error_html, status_code=400)
+        cid = str(client_id or self._client_id or "").strip()
+        username = str(trakt_username or self._trakt_username or "").strip()
 
+        if not cid or not username:
+            return schemas.Response(success=False, message="请提供有效的 Client ID 和 Trakt 用户名")
+
+        if any(ch in username for ch in ("/", "\\", "?", "#", " ")) or ".." in username:
+            return schemas.Response(success=False, message="Trakt 用户名包含非法字符")
+
+        safe_username = html.escape(username, quote=True)
+        url = f"{self._api_base}/users/{quote(username, safe='')}/watchlist/movies?limit=1"
         try:
-            logger.info(f"收到Trakt授权回调，授权码: {code[:10]}...")
+            response = RequestUtils(
+                headers={
+                    "Content-Type": "application/json",
+                    "trakt-api-version": self._api_version,
+                    "trakt-api-key": cid,
+                },
+                proxies=self.__get_proxies(),
+            ).get_res(url=url)
 
-            # 保存授权码并获取token
-            self._auth_code = code
-            if self.__get_token_from_code():
-                # 发送成功通知
-                if self._notify:
-                    self.post_message(
-                        mtype=NotificationType.SiteMessage,
-                        title="Trakt授权成功",
-                        text=f"授权成功！Token已更新，有效期至 {self._token_expires_at.strftime('%Y-%m-%d %H:%M:%S')}"
-                    )
-
-                success_html = """
-                <!DOCTYPE html>
-                <html>
-                <head>
-                    <meta charset="UTF-8">
-                    <title>Trakt授权成功</title>
-                    <style>
-                        body { font-family: Arial, sans-serif; text-align: center; padding: 50px; }
-                        .success { color: #388e3c; }
-                    </style>
-                </head>
-                <body>
-                    <h1 class="success">✓ 授权成功</h1>
-                    <p>Trakt授权已完成，您可以关闭此页面</p>
-                    <p>Token有效期至: """ + self._token_expires_at.strftime('%Y-%m-%d %H:%M:%S') + """</p>
-                </body>
-                </html>
-                """
-                return HTMLResponse(content=success_html, status_code=200)
-            else:
-                error_html = """
-                <!DOCTYPE html>
-                <html>
-                <head>
-                    <meta charset="UTF-8">
-                    <title>Trakt授权失败</title>
-                    <style>
-                        body { font-family: Arial, sans-serif; text-align: center; padding: 50px; }
-                        .error { color: #d32f2f; }
-                    </style>
-                </head>
-                <body>
-                    <h1 class="error">授权失败</h1>
-                    <p>获取Token失败，请检查配置或重试</p>
-                </body>
-                </html>
-                """
-                return HTMLResponse(content=error_html, status_code=500)
-
+            if not response:
+                return schemas.Response(success=False, message="请求 Trakt API 无响应，请检查网络或代理设置")
+            if response.status_code == 200:
+                return schemas.Response(
+                    success=True,
+                    message=f"验证成功：可正常访问 {safe_username} 的公开 Watchlist",
+                    data={"trakt_username": safe_username},
+                )
+            if response.status_code in (401, 403):
+                return schemas.Response(
+                    success=False,
+                    message=f"验证失败 (HTTP {response.status_code})：Client ID 无效，或 {safe_username} 为私密账号",
+                )
+            if response.status_code == 404:
+                return schemas.Response(
+                    success=False,
+                    message=f"验证失败 (HTTP 404)：未找到 Trakt 用户 {safe_username}",
+                )
+            return schemas.Response(
+                success=False,
+                message=f"验证失败：HTTP {response.status_code}",
+            )
         except Exception as e:
-            logger.error(f"处理Trakt授权回调异常: {str(e)}")
-            error_html = f"""
-            <!DOCTYPE html>
-            <html>
-            <head>
-                <meta charset="UTF-8">
-                <title>Trakt授权失败</title>
-                <style>
-                    body {{ font-family: Arial, sans-serif; text-align: center; padding: 50px; }}
-                    .error {{ color: #d32f2f; }}
-                </style>
-            </head>
-            <body>
-                <h1 class="error">授权失败</h1>
-                <p>处理授权时发生异常: {str(e)}</p>
-            </body>
-            </html>
-            """
-            return HTMLResponse(content=error_html, status_code=500)
+            logger.error(f"验证公开账号失败: {str(e)}")
+            return schemas.Response(success=False, message=f"验证异常: {html.escape(str(e), quote=True)}")
+
+    def api_device_code(self, auto_poll: bool = False):
+        """API端点：发起 OAuth Device Flow 获取 device_code / user_code"""
+        from app import schemas
+
+        if not self._client_id:
+            return schemas.Response(success=False, message="缺少 Client ID")
+
+        if auto_poll and self._client_secret:
+            ok = self.__start_device_flow_async()
+            if ok:
+                return schemas.Response(
+                    success=True,
+                    message="设备授权码已生成并开始后台轮询",
+                    data={
+                        "user_code": html.escape(self._user_code, quote=True),
+                        "verification_url": html.escape(self._verification_url, quote=True),
+                        "interval": self._device_interval,
+                    },
+                )
+            return schemas.Response(success=False, message="请求设备授权码失败")
+
+        ok, info = self.__request_device_code()
+        if not ok:
+            return schemas.Response(success=False, message=html.escape(str(info.get("message", "请求失败")), quote=True))
+        return schemas.Response(
+            success=True,
+            message="设备授权码已生成",
+            data={
+                "user_code": html.escape(str(info.get("user_code", "")), quote=True),
+                "verification_url": html.escape(str(info.get("verification_url", "")), quote=True),
+                "expires_in": info.get("expires_in"),
+                "interval": info.get("interval"),
+            },
+        )
+
+    def api_device_token(self):
+        """API端点：轮询一次 Trakt Device Token 状态"""
+        from app import schemas
+
+        state, message = self.__poll_device_token_once()
+        return schemas.Response(
+            success=(state == "authorized"),
+            message=html.escape(str(message), quote=True),
+            data={"status": state},
+        )
 
     def __action_wrapper(self, action_content, func_name: str, func_callable, *args, **kwargs):
         """
@@ -1995,16 +2313,10 @@ class TraktSync(_PluginBase):
             logger.warning("未配置自定义列表，跳过同步")
             return
 
-        if not self._client_id or not self._client_secret or not self._refresh_token:
-            logger.error("Trakt配置不完整，请检查Client ID、Client Secret和Refresh Token")
+        if not self.__ensure_auth_ready(require_username_for_public=False):
             return
 
-        # 刷新 access token
-        if not self.__refresh_access_token():
-            logger.error("Trakt access token刷新失败，同步终止")
-            return
-
-        logger.info("开始同步Trakt自定义列表...")
+        logger.info(f"开始同步Trakt自定义列表（模式：{self._auth_mode}）...")
 
         # 读取历史记录
         history: List[dict] = self.get_data('history') or []
@@ -2012,65 +2324,19 @@ class TraktSync(_PluginBase):
         # 统计数据
         stats = self.__init_sync_stats()
 
-        # 解析自定义列表配置
-        list_configs = self._custom_lists.split(",")
+        # 收集本次新增的订阅 ID，用于末尾统一修正状态
+        new_subscribe_ids: List[int] = []
 
-        for list_config in list_configs:
-            list_config = list_config.strip()
-            if not list_config:
-                continue
+        # 解析并处理所有自定义列表（含电影、整剧和单季）
+        self.__process_custom_lists(history, stats, new_subscribe_ids)
 
-            # 解析列表配置
-            username, list_id = self.__parse_list_config(list_config)
-            if not username or not list_id:
-                logger.error(f"无效的列表配置: {list_config}")
-                stats["errors"] += 1
-                continue
+        # 修正本次新增订阅的状态
+        if new_subscribe_ids:
+            self.__fix_subscribe_states(new_subscribe_ids)
 
-            logger.info(f"同步自定义列表: {username}/{list_id}")
-
-            # 获取列表内容
-            items = self.__get_custom_list_items(username, list_id)
-            if not items:
-                logger.warning(f"未获取到列表内容: {username}/{list_id}")
-                continue
-
-            logger.info(f"获取到 {len(items)} 个列表项")
-
-            # 列表名称作为来源
-            list_source = f"{username}/{list_id}"
-
-            # 处理列表项（自定义列表全同步，不受Watchlist同步类型限制）
-            for item in items:
-                try:
-                    item_type = item.get("type")
-
-                    if item_type == "movie":
-                        movie_data = item.get("movie", {})
-                        result = self.__sync_movie(movie_data, history, source=list_source)
-                        if result:
-                            if result.get("is_new"):
-                                stats["movies_added"] += 1
-                            else:
-                                stats["movies_exists"] += 1
-                            history.append(result.get("history"))
-
-                    elif item_type == "show":
-                        show_data = item.get("show", {})
-                        result = self.__sync_show(show_data, history, source=list_source)
-                        if result:
-                            if result.get("is_new"):
-                                stats["shows_added"] += 1
-                            else:
-                                stats["shows_exists"] += 1
-                            history.append(result.get("history"))
-
-                    else:
-                        logger.warning(f"未知的项目类型: {item_type}")
-
-                except Exception as e:
-                    logger.error(f"同步列表项失败: {str(e)}")
-                    stats["errors"] += 1
+        # 更新上次同步时间
+        self._last_sync_time = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        self.__update_config()
 
         # 保存历史记录
         self.save_data('history', history)
@@ -2099,59 +2365,112 @@ class TraktSync(_PluginBase):
                 if len(parts) >= 6 and "users" in parts and "lists" in parts:
                     users_index = parts.index("users")
                     lists_index = parts.index("lists")
-                    username = parts[users_index + 1]
-                    list_id = parts[lists_index + 1]
-                    return username, list_id
+                    username = parts[users_index + 1].strip()
+                    list_id = parts[lists_index + 1].strip()
+                else:
+                    return None, None
             else:
                 # username/list_id 格式
                 parts = config.split("/")
                 if len(parts) == 2:
-                    return parts[0].strip(), parts[1].strip()
+                    username = parts[0].strip()
+                    list_id = parts[1].strip()
+                else:
+                    return None, None
 
-            return None, None
+            if not username or not list_id:
+                return None, None
+            if any(".." in p or any(c.isspace() for c in p) for p in (username, list_id)):
+                return None, None
+            return username, list_id
 
         except Exception as e:
             logger.error(f"解析列表配置失败: {config} - {str(e)}")
             return None, None
 
-    def delete_history(self, tmdbid: str, apikey: str):
+    def delete_history(
+        self,
+        tmdbid: str,
+        mtype: Optional[str] = None,
+        season: Optional[int] = None,
+        delete_subscribe: bool = False,
+        apikey: Optional[str] = None,
+    ):
         """
-        删除同步历史记录并同步删除订阅
+        删除同步历史记录，按 (tmdbid, mtype, season) 精确匹配；
+        当 delete_subscribe=True 时，仅删除匹配的对应季订阅（或整剧/电影订阅）。
         """
         from app import schemas
 
-        if apikey != settings.API_TOKEN:
+        if apikey is not None and (
+            not settings.API_TOKEN or not hmac.compare_digest(str(apikey), str(settings.API_TOKEN))
+        ):
             return schemas.Response(success=False, message="API密钥错误")
+
+        try:
+            norm_season = int(season) if season not in (None, "") else None
+        except (TypeError, ValueError):
+            return schemas.Response(success=False, message="无效的季号参数")
+
+        norm_mtype = self._normalize_mtype_value(mtype)
 
         # 历史记录
         historys = self.get_data('history')
         if not historys:
             return schemas.Response(success=False, message="未找到历史记录")
 
-        # 查找要删除的记录
-        target_history = None
-        for h in historys:
-            if str(h.get("tmdbid")) == str(tmdbid):
-                target_history = h
-                break
+        def _matches(h: dict) -> bool:
+            if str(h.get("tmdbid")) != str(tmdbid):
+                return False
+            if norm_mtype is not None:
+                h_type = self._normalize_mtype_value(h.get("type"))
+                if h_type != norm_mtype:
+                    return False
+            h_season = h.get("season")
+            try:
+                h_norm_season = int(h_season) if h_season not in (None, "") else None
+            except (TypeError, ValueError):
+                h_norm_season = None
+            return h_norm_season == norm_season
 
+        target_history = next((h for h in historys if _matches(h)), None)
         if not target_history:
             return schemas.Response(success=False, message="未找到指定记录")
 
-        # 删除历史记录
-        historys = [h for h in historys if str(h.get("tmdbid")) != str(tmdbid)]
-        self.save_data('history', historys)
+        # 仅删除匹配 (tmdbid, mtype, season) 的记录
+        remaining_historys = [h for h in historys if not _matches(h)]
+        self.save_data('history', remaining_historys)
 
-        # 删除对应的订阅
+        if not delete_subscribe:
+            return schemas.Response(success=True, message="历史记录已删除")
+
+        # 可选删除对应的精确订阅（电影/整剧/指定单季）
+        effective_mtype = norm_mtype or self._normalize_mtype_value(target_history.get("type"))
         try:
             subscribeoper = SubscribeOper()
             subscribes = subscribeoper.list_by_tmdbid(tmdbid=int(tmdbid))
             if subscribes:
                 for subscribe in subscribes:
+                    sub_type = self._normalize_mtype_value(getattr(subscribe, "type", None))
+                    if effective_mtype is not None and sub_type is not None and sub_type != effective_mtype:
+                        continue
+                    sub_season = getattr(subscribe, "season", None)
+                    try:
+                        sub_norm_season = int(sub_season) if sub_season not in (None, "") else None
+                    except (TypeError, ValueError):
+                        sub_norm_season = None
+                    if sub_norm_season != norm_season:
+                        continue
                     subscribeoper.delete(subscribe.id)
-                    logger.info(f"已删除订阅: {target_history.get('title')} (TMDB: {tmdbid})")
+                    logger.info(
+                        f"已删除订阅: {target_history.get('title')} "
+                        f"(TMDB: {tmdbid}, 类型: {effective_mtype}, 季: {norm_season})"
+                    )
         except Exception as e:
             logger.error(f"删除订阅失败: {str(e)}")
-            return schemas.Response(success=True, message=f"历史记录已删除，但订阅删除失败: {str(e)}")
+            return schemas.Response(
+                success=True,
+                message=f"历史记录已删除，但订阅删除失败: {html.escape(str(e), quote=True)}",
+            )
 
-        return schemas.Response(success=True, message="历史记录和订阅已删除")
+        return schemas.Response(success=True, message="历史记录和对应订阅已删除")

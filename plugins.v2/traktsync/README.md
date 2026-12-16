@@ -6,11 +6,11 @@ TraktSync 是为 MoviePilot 开发的 Trakt.tv 想看列表同步插件。它可
 
 ### 主要功能
 
-- ✅ 同步 Trakt Watchlist 电影和剧集
-- ✅ 同步 Trakt 自定义列表（Custom Lists）
-- ✅ OAuth自动授权（可选，配置域名后免手动操作）
-- ✅ 远程命令提交授权码（Token失效时快速更新）
-- ✅ 自动识别 TMDB 媒体信息
+- ✅ 同步 Trakt Watchlist 电影、整剧与单季
+- ✅ 同步 Trakt 自定义列表（Custom Lists，含电影、整剧与单季）
+- ✅ 双认证模式：支持公开列表模式（默认，Client ID + 用户名）与 OAuth Device Flow 设备授权模式
+- ✅ 远程命令 `/trakt_auth` 快速发起设备授权，支持 24 小时 Token 动态刷新
+- ✅ 自动识别 TMDB 媒体信息与精确 TMDB 跳转链接
 - ✅ 自动去重（检查媒体库和订阅列表）
 - ✅ 支持定时自动同步（Cron）
 - ✅ 支持远程命令和工作流触发
@@ -54,160 +54,32 @@ TraktSync 是为 MoviePilot 开发的 Trakt.tv 想看列表同步插件。它可
 
 ### 第一步：创建 Trakt 应用
 
-1. 访问 [Trakt OAuth Applications](https://trakt.tv/oauth/applications/new)
-2. 登录你的 Trakt 账号
-3. 填写应用信息：
+1. 访问 [Trakt OAuth Applications](https://trakt.tv/oauth/applications/new) 创建应用
+2. 填写应用信息：
    - **Name**: `MoviePilot TraktSync`（或任意名称）
    - **Description**: `MoviePilot Trakt想看同步插件`
-   - **Redirect URI**:
-     - **自动授权模式**（推荐）：`http(s)://your-domain.com/api/v1/plugin/traktsync/auth`
-       - 需要填写你的MoviePilot访问域名
-       - 例如：`https://moviepilot.example.com/api/v1/plugin/traktsync/auth`
-     - **手动授权模式**：`urn:ietf:wg:oauth:2.0:oob`
-       - 用于内网环境或无域名时
-   - **Permissions**: 勾选需要的权限（至少勾选读取 Watchlist）
-4. 点击 **CREATE APP**
-5. 保存以下信息：
-   - **Client ID**
-   - **Client Secret**
+   - **Redirect URI**: `http://localhost`（v0.6.0 已全面采用公开模式与 OAuth Device Flow，无需外网回调域名）
+3. 点击 **CREATE APP**，保存 **Client ID**（若使用设备授权模式还需保存 **Client Secret**）
 
-> [!TIP]
-> 如果你的MoviePilot有公网域名，强烈推荐使用自动授权模式，授权过程更加便捷！
+### 第二步：选择认证模式
 
-### 第二步：获取 Refresh Token
+#### 方式一：公开列表模式（默认，推荐）
 
-#### 方法一：自动授权（最简单，推荐）
+**适用场景**：你的 Trakt 账号个人资料为公开（Public）状态，无需 OAuth 登录授权。
 
-**前提条件**：
-- 已在插件配置中填写 **MoviePilot访问域名**
-- 域名可从外网访问
-- Trakt应用的Redirect URI使用了域名格式
+1. 在插件 **Trakt配置** 中选择认证模式为 **公开列表模式（public）**
+2. 填写 **Client ID** 和 **Trakt 用户名**（`trakt.tv/users/{username}` 中的用户名）
+3. 保存配置后，可通过 Bearer 鉴权接口 `GET/POST /api/v1/plugin/TraktSync/verify_public` 验证连通性
 
-**步骤**：
+#### 方式二：设备授权模式（OAuth Device Flow）
 
-1. 在插件配置中填写以下信息：
-   - **Client ID** 和 **Client Secret**（第一步获取）
-   - **MoviePilot访问域名**（如：`https://moviepilot.example.com`）
+**适用场景**：你的 Trakt 账号为私密（Private）状态，需要通过 OAuth 授权访问 Watchlist。
 
-2. **保存配置**后，查看 MoviePilot 日志（设置 → 系统 → 实时日志）
-
-3. 日志中会输出授权链接，类似：
-   ```log
-   ================================================================================
-   请访问以下链接进行授权（配置了域名，将自动完成授权）:
-   https://trakt.tv/oauth/authorize?response_type=code&client_id=YOUR_CLIENT_ID&redirect_uri=https://moviepilot.example.com/api/v1/plugin/traktsync/auth
-   授权后会自动跳转完成，无需手动操作
-   ================================================================================
-   ```
-
-4. 复制链接在浏览器中访问，登录并授权
-
-5. 授权成功后会自动完成，显示成功页面
-
-6. 插件会收到授权并自动保存Token，无需任何手动操作
-
-> [!TIP]
-> 这是最简单便捷的方法，一键完成授权，无需复制粘贴任何代码！
-
-#### 方法二：手动授权（传统方式）
-
-**适用场景**：
-- 未配置MoviePilot访问域名
-- 内网环境，无法从外网访问
-
-**步骤**：
-
-1. 在插件配置中填写 **Client ID** 和 **Client Secret**
-
-2. **保存配置**后，查看 MoviePilot 日志
-
-3. 日志中会输出授权链接：
-   ```log
-   ================================================================================
-   请访问以下链接进行授权:
-   https://trakt.tv/oauth/authorize?response_type=code&client_id=YOUR_CLIENT_ID&redirect_uri=urn:ietf:wg:oauth:2.0:oob
-   授权后，将获得的授权码填入配置页面的【授权码】字段，或使用 /trakt_code 命令提交
-   ================================================================================
-   ```
-
-4. 复制链接在浏览器中访问，登录并授权
-
-5. 授权后会显示一个 **Authorization Code**（类似：`abc123def456...`）
-
-6. 提交授权码（任选一种方式）：
-   - **方式A**：复制授权码，填入插件配置页面的 **【授权码】** 字段，保存
-   - **方式B**：使用远程命令 `/trakt_code 授权码`（推荐，更快捷）
-
-7. 日志中会显示 `Token获取成功！`，授权完成
-
-#### 方法二：使用浏览器手动获取
-
-1. 将以下 URL 中的 `YOUR_CLIENT_ID` 替换为你的 Client ID，然后在浏览器中访问：
-   ```
-   https://trakt.tv/oauth/authorize?response_type=code&client_id=YOUR_CLIENT_ID&redirect_uri=urn:ietf:wg:oauth:2.0:oob
-   ```
-
-2. 授权后会显示一个 **Authorization Code**（类似：`abc123def456...`），复制这个代码
-
-3. 使用以下 cURL 命令获取 Refresh Token（替换其中的值）：
-   ```bash
-   curl -X POST "https://api.trakt.tv/oauth/token" \
-     -H "Content-Type: application/json" \
-     -d '{
-       "code": "YOUR_AUTHORIZATION_CODE",
-       "client_id": "YOUR_CLIENT_ID",
-       "client_secret": "YOUR_CLIENT_SECRET",
-       "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
-       "grant_type": "authorization_code"
-     }'
-   ```
-
-4. 响应中的 `refresh_token` 字段就是你需要的 Refresh Token
-
-#### 方法三：使用 Python 脚本获取
-
-创建文件 `get_trakt_token.py`:
-
-```python
-import requests
-
-CLIENT_ID = "你的Client ID"
-CLIENT_SECRET = "你的Client Secret"
-
-# Step 1: 获取授权链接
-auth_url = f"https://trakt.tv/oauth/authorize?response_type=code&client_id={CLIENT_ID}&redirect_uri=urn:ietf:wg:oauth:2.0:oob"
-print(f"请访问以下链接并授权:\n{auth_url}\n")
-
-# Step 2: 输入授权码
-auth_code = input("请输入授权码: ").strip()
-
-# Step 3: 获取 Token
-response = requests.post(
-    "https://api.trakt.tv/oauth/token",
-    json={
-        "code": auth_code,
-        "client_id": CLIENT_ID,
-        "client_secret": CLIENT_SECRET,
-        "redirect_uri": "urn:ietf:wg:oauth:2.0:oob",
-        "grant_type": "authorization_code"
-    }
-)
-
-if response.status_code == 200:
-    data = response.json()
-    print("\n获取成功！")
-    print(f"Access Token: {data['access_token']}")
-    print(f"Refresh Token: {data['refresh_token']}")
-    print(f"\n请将 Refresh Token 填入插件配置")
-else:
-    print(f"获取失败: {response.status_code}")
-    print(response.text)
-```
-
-运行脚本：
-```bash
-python get_trakt_token.py
-```
+1. 在插件 **Trakt配置** 中选择认证模式为 **设备授权模式（device）**
+2. 填写 **Client ID** 和 **Client Secret**
+3. 开启 **发起设备授权** 开关并保存（或发送远程命令 `/trakt_auth`）
+4. 根据日志、系统通知或插件详情页顶部的提示，在浏览器访问 `https://trakt.tv/activate` 并输入显示的设备激活码
+5. 插件会自动轮询完成授权并持久化 Token（约 24 小时有效期，过期前自动动态刷新）
 
 ### 第三步：配置插件
 
@@ -237,12 +109,13 @@ python get_trakt_token.py
 
 | 配置项 | 说明 | 必填 |
 |--------|------|------|
+| **认证模式** | `public`（公开列表模式，默认）或 `device`（设备授权模式） | 是 |
+| **Trakt 用户名** | 公开模式必填，填入 `trakt.tv/users/{username}` 的用户名 | 公开模式必填 |
 | **使用代理** | 是否使用系统代理访问 Trakt API | 否 |
 | **Client ID** | 第一步获取的 Client ID | 是 |
-| **Client Secret** | 第一步获取的 Client Secret | 是 |
-| **授权码** | 授权后获取的 Authorization Code，填写后自动获取 Token（手动授权方式） | 否 |
-| **Refresh Token** | 通过授权码自动获取，或手动填写 | 是 |
-| **MoviePilot访问域名** | 填写后可实现自动授权，免去手动填写授权码的步骤（如：`https://moviepilot.example.com`） | 否 |
+| **Client Secret** | 第一步获取的 Client Secret（公开模式可留空） | 设备模式必填 |
+| **发起设备授权** | 设备模式下开启并保存后请求 Trakt 激活码并后台轮询 | 否 |
+| **Refresh Token** | 设备授权完成后自动写入，也可手动填写 | 否 |
 
 5. 点击 **保存**
 
@@ -271,7 +144,7 @@ python get_trakt_token.py
 
 ## 远程命令
 
-插件注册了三个远程命令，可以通过聊天工具（Telegram、微信等）或 MoviePilot 命令行触发：
+插件注册了两个远程命令，可以通过聊天工具（Telegram、微信等）或 MoviePilot 命令行触发：
 
 ### `/trakt_sync`
 
@@ -287,33 +160,14 @@ python get_trakt_token.py
 /trakt_sync
 ```
 
-### `/trakt_code <授权码>`
+### `/trakt_auth`
 
-**功能**: 提交Trakt授权码以更新Token
+**功能**: 在设备授权模式下发起 Trakt OAuth Device Flow 授权
 
 **行为**:
-- 接收授权码并自动获取Token
-- 更新并保存Access Token和Refresh Token
-- 发送授权结果通知
-
-**使用场景**:
-- Token失效时快速更新授权
-- 手动授权模式（未配置域名）
-- 收到Token失效通知后重新授权
-
-**示例**:
-```
-/trakt_code abc123def456ghi789
-```
-
-**使用流程**:
-1. Token失效时会收到通知，包含授权链接
-2. 访问链接并授权，获取授权码
-3. 使用 `/trakt_code 授权码` 提交
-4. 系统自动完成Token更新
-
-> [!TIP]
-> 相比在配置页面填写授权码，使用命令方式更快捷，无需打开网页！
+- 请求 `POST /oauth/device/code` 获取激活码与验证链接
+- 推送 `verification_url` 与 `user_code` 至当前消息渠道
+- 后台自动轮询 `/oauth/device/token` 完成授权并保存 Token
 
 ---
 
@@ -461,69 +315,22 @@ username/list1,username/list2,https://trakt.tv/users/username/lists/list3
 ## ❓ 常见问题
 
 <details>
-<summary><b>Q: Token 过期怎么办？</b></summary>
+<summary><b>Q: Token 过期或失效怎么办？</b></summary>
 
-**A**: 插件会自动刷新 Access Token。Token失效时会收到通知。
-
-**方式一：自动授权（推荐，如果配置了域名）**
-1. 收到Token失效通知
-2. 点击通知中的授权链接
-3. 授权后自动完成，无需任何操作
-
-**方式二：使用命令更新（快捷）**
-1. 收到Token失效通知，包含授权链接
-2. 访问链接并授权，复制授权码
-3. 使用命令：`/trakt_code 授权码`
-
-**方式三：配置页面更新（传统）**
-1. 访问授权链接获取授权码
-2. 在插件配置页面填入授权码
-3. 保存配置自动更新Token
+**A**:
+- 若使用**公开列表模式（public）**，无需 OAuth Token，不会发生 Token 过期。
+- 若使用**设备授权模式（device）**，插件会基于 `created_at + expires_in` 在剩余时间低于 `max(3600, int(expires_in * 0.15))` 时每小时检查并自动刷新 24 小时 Token。
+- 如 Refresh Token 本身失效，可在插件配置开启**发起设备授权**并保存，或发送 `/trakt_auth` 命令重新在 `https://trakt.tv/activate` 输入激活码完成授权。
 </details>
 
 <details>
-<summary><b>Q: 自动授权和手动授权有什么区别？</b></summary>
+<summary><b>Q: 公开模式和设备授权模式有什么区别？</b></summary>
 
-**A**: 两种授权方式的区别在于是否需要手动复制粘贴授权码。
-
-| 授权方式 | 需要域名 | 操作步骤 | 推荐度 |
-|---------|---------|---------|--------|
-| **自动授权** | 是 | 点击链接 → 授权 → 完成 | ⭐⭐⭐⭐⭐ |
-| **手动授权** | 否 | 点击链接 → 授权 → 复制码 → 提交 | ⭐⭐⭐ |
-
-**自动授权优势**:
-- 一键完成，无需复制粘贴
-- Token失效时重新授权更快捷
-- 更好的用户体验
-
-**手动授权适用**:
-- 内网环境，无公网域名
-- 不想暴露MoviePilot地址
-- 临时测试使用
-</details>
-
-<details>
-<summary><b>Q: 如何配置自动授权？</b></summary>
-
-**A**: 配置自动授权需要3个步骤：
-
-1. **配置MoviePilot访问域名**
-   - 在插件Trakt配置中填写：`https://moviepilot.example.com`
-   - 必须是可从外网访问的域名
-
-2. **配置Trakt应用Redirect URI**
-   - 访问 [Trakt应用设置](https://trakt.tv/oauth/applications)
-   - Redirect URI填写：`https://moviepilot.example.com/api/v1/plugin/traktsync/auth`
-   - 保存应用设置
-
-3. **完成授权**
-   - 保存插件配置，查看日志中的授权链接
-   - 访问链接授权，自动完成
-
-**注意事项**:
-- 域名必须与Trakt应用配置完全一致
-- 支持HTTP和HTTPS
-- 内网IP地址不能使用自动授权
+**A**:
+| 模式 | 适用账号 | 所需凭据 | 授权方式 |
+|---|---|---|---|
+| **公开列表模式 (`public`，默认)** | Trakt 个人资料为公开的用户 | `Client ID` + `Trakt 用户名` | 无需 OAuth 登录，可通过 `/verify_public` 验证 |
+| **设备授权模式 (`device`)** | Trakt 个人资料为私密的用户 | `Client ID` + `Client Secret` | OAuth Device Flow（`trakt.tv/activate` 输入设备码） |
 </details>
 
 <details>
@@ -808,7 +615,18 @@ traktsync/
 
 ## 📖 更新日志
 
-### v0.5.0 (2026-02-17) - 最新
+### v0.6.0 (2026-12-16) - 最新
+
+- 🔐 **双认证模式升级**：新增默认 `public` 公开模式（`client_id` + `trakt_username` + `/verify_public` 接口）与 `device` OAuth Device Flow 设备授权模式（`POST /oauth/device/code` & `POST /oauth/device/token`），彻底退役已废弃的 `urn:ietf:wg:oauth:2.0:oob` 与匿名 `/auth` HTML 回调
+- 🔄 **动态 Token 刷新**：基于 `created_at + expires_in` 在剩余时间小于 `max(3600, int(expires_in * 0.15))` 时动态刷新 24 小时 OAuth Token
+- 🔒 **安全加固**：完全移除详情页 `get_page()` 中的 `settings.API_TOKEN` 暴露，`/delete_history` 等交互路由启用 `auth="bear"` 鉴权，统一 `author_url`
+- 🐛 **修复** 详情页 TMDB 跳转链接 404 问题：将 `电影`/`电视剧` 正确映射为 `movie`/`tv`
+- 🐛 **修复** `sync_custom_lists`：补齐 `__fix_subscribe_states` 状态修正并支持自定义列表中的 `season` 单季条目
+- 🐛 **修复** `delete_history`：按 `(tmdbid, mtype, season)` 精确匹配删除单条历史，可选 `delete_subscribe=True` 时仅删除对应季订阅
+
+---
+
+### v0.5.0 (2026-02-17)
 
 - 🐛 **修复** `add_and_enable=True` 时订阅仍为暂停状态的问题：改用 `SubscribeOper().exists()` 进行订阅检测，该方法与 `SubscribeChain` 内部使用相同查找逻辑，不受订阅 state 影响
 - 🐛 **修复** 单季订阅检测不精确：`__sync_season()` 现在按具体季号检测，避免已订阅 S1 导致 S2 被错误跳过

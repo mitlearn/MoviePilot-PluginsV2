@@ -134,10 +134,10 @@
 > [!TIP]
 > 此步骤仅在使用 **RSS 订阅模式**（`SUBSCRIBE_MODE=rss`）时需要执行。Spider 模式无需配置。
 
-1. 打开插件详情页，在索引器列表的 **RSS链接** 列找到对应站点的链接
-2. 右键点击 **复制RSS链接** → 选择「复制链接地址」，获取完整的 RSS URL
-3. 打开 **设置 → 站点管理**，编辑对应站点
-4. 将 RSS URL 填入 **RSS地址** 字段并保存
+1. 启用并同步索引器后，插件已自动将每个索引器的 RSS 地址写入站点管理元数据
+2. 出于安全考虑（v1.8.0+），插件详情页仅展示**脱敏后**的 RSS 端点，不在页面 DOM 中渲染含明文 `apikey=` 的超链接
+3. 如需手动获取完整 RSS URL，可在登录 MoviePilot 后调用鉴权接口 `GET /api/v1/plugin/JackettIndexer/rss_url?indexer_name=<索引器ID>`（Bearer 鉴权），或在 Jackett 后台直接复制
+4. 打开 **设置 → 站点管理**，确认或填入对应站点的 **RSS地址** 并保存
 5. 在 **设置 → 订阅** 中将该站点加入「订阅站点」
 
 ### 第五步：测试搜索
@@ -365,6 +365,18 @@ Jackett 和 Prowlarr 使用 Torznab 协议进行通信。详细的 API 文档请
 
 > [!TIP]
 > Issue 模板会引导您填写所有必要信息，这能帮助我们更快地定位和解决问题！
+
+---
+
+## 📖 更新日志
+
+### v1.8.0 (2026-12-16) - 最新
+
+- 🔒 **安全加固**：完全移除 `xml.dom.minidom`，改用带 10MB 体积上限且在解析前拒绝 `<!DOCTYPE`/`<!ENTITY` 的 `xml.etree.ElementTree` 安全解析器
+- 🔒 **安全加固**：新增 `sanitize_url()` 对所有日志、调试参数与错误输出中的 `apikey`、`api_key`、`X-Api-Key` 进行自动脱敏
+- 🔒 **安全加固**：插件详情页（`get_page()`）与 `/indexers` 接口不再暴露含明文 `apikey=` 的可点击超链接，新增 Bearer 登录态鉴权接口 `GET /rss_url`
+- 🐛 **修复**：确定性解析 `jackett_indexer.<id>` 域名（正确支持含 `.` 的索引器名称如 `mteam.tp`）并在索引器字典中显式持久化 `indexer_id`
+- 🐛 **修复**：`agenttool.py` 改用公开方法 `get_state()` 检查插件启用状态，统一 `author_url`
 
 ---
 

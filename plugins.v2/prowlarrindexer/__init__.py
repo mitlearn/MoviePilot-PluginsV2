@@ -5,7 +5,7 @@ ProwlarrIndexer Plugin for MoviePilot
 This plugin integrates Prowlarr indexer search functionality into MoviePilot.
 It allows searching across all indexers configured in Prowlarr through a unified interface.
 
-Version: 0.1.0
+Version: 1.8.0
 Author: Claude
 """
 
@@ -13,12 +13,11 @@ import copy
 import re
 import traceback
 import threading
-from typing import List, Dict, Optional, Any, Tuple, Callable
+from typing import List, Dict, Optional, Any, Tuple, Callable, Type
 from datetime import datetime, timedelta
 from urllib.parse import urlencode, urlparse
 import unicodedata
 
-from typing import Type
 from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
 
@@ -31,6 +30,38 @@ from app.plugins import _PluginBase
 from app.schemas.types import MediaType, EventType
 from app.utils.http import RequestUtils
 from app.utils.string import StringUtils
+
+
+_SENSITIVE_QUERY_RE = re.compile(
+    r'([?&](?:api_?key|x-api-key)=)[^&\s\'"}\])]+',
+    re.IGNORECASE,
+)
+_SENSITIVE_BARE_KV_RE = re.compile(
+    r'(\b(?:api_?key|x-api-key)=)[^&\s\'"}\])]+',
+    re.IGNORECASE,
+)
+_SENSITIVE_HEADER_RE = re.compile(
+    r'((?:["\']?)(?:api_?key|x-api-key)(?:["\']?)[ \t]*:[ \t]*["\']?)([^"\'\s,}\])]+)',
+    re.IGNORECASE,
+)
+_SENSITIVE_TUPLE_RE = re.compile(
+    r'(\(\s*["\'](?:api_?key|x-api-key)["\']\s*,\s*["\'])([^"\']+)(["\']\s*\))',
+    re.IGNORECASE,
+)
+
+
+def sanitize_url(text: str) -> str:
+    """Mask apikey, api_key, and X-Api-Key query parameters, headers, and tuples in logs/errors."""
+    if text is None:
+        return ""
+    if not isinstance(text, str):
+        text = str(text)
+    masked = _SENSITIVE_QUERY_RE.sub(r"\1***", text)
+    masked = _SENSITIVE_BARE_KV_RE.sub(r"\1***", masked)
+    masked = _SENSITIVE_HEADER_RE.sub(r"\1***", masked)
+    masked = _SENSITIVE_TUPLE_RE.sub(r"\1***\3", masked)
+    return masked
+
 
 from .agenttool import SearchTorrentsTool, ListIndexersTool
 
@@ -47,9 +78,9 @@ class ProwlarrIndexer(_PluginBase):
     plugin_name = "Prowlarr索引器"
     plugin_desc = "集成Prowlarr索引器搜索，支持多站点统一搜索。仅索引私有和半公开站点。"
     plugin_icon = "Prowlarr.png"
-    plugin_version = "1.7.1"
+    plugin_version = "1.8.0"
     plugin_author = "Claude"
-    author_url = "https://github.com"
+    author_url = "https://github.com/mitlearn/MoviePilot-PluginsV2"
     plugin_config_prefix = "prowlarrindexer_"
     plugin_order = 15
     auth_level = 2
@@ -72,7 +103,43 @@ class ProwlarrIndexer(_PluginBase):
 
     # Domain identifier for indexer (matching reference implementation pattern)
     # Format: plugin_name.author
+    PROWLARR_DOMAIN_PREFIX = "prowlarr_indexer."
     PROWLARR_DOMAIN = "prowlarr_indexer.claude"
+
+    @staticmethod
+    def _sanitize_url(text: str) -> str:
+        return sanitize_url(text)
+
+    def _mask_sensitive(self, text: Any) -> str:
+        """Mask sensitive URL query keys/headers and raw API key from logs/errors."""
+        masked = sanitize_url("" if text is None else str(text))
+        if self._api_key and len(self._api_key) >= 4:
+            masked = masked.replace(self._api_key, "***")
+        return masked
+
+    @classmethod
+    def _extract_indexer_id(cls, site: Dict[str, Any]) -> Optional[int]:
+        """Deterministically extract numeric Prowlarr indexer ID from site metadata or domain."""
+        if not isinstance(site, dict):
+            return None
+        raw_id = site.get("indexer_id")
+        if raw_id is not None and raw_id != "":
+            if isinstance(raw_id, int) and not isinstance(raw_id, bool):
+                return raw_id
+            raw_str = str(raw_id).strip()
+            if raw_str.isdigit():
+                return int(raw_str)
+
+        domain = str(site.get("domain", "") or "").strip()
+        if not domain:
+            return None
+        domain_clean = re.sub(r"^https?://", "", domain, flags=re.IGNORECASE).split("/", 1)[0]
+        if not domain_clean.startswith(cls.PROWLARR_DOMAIN_PREFIX):
+            return None
+        indexer_id_str = domain_clean[len(cls.PROWLARR_DOMAIN_PREFIX):]
+        if not indexer_id_str or not indexer_id_str.isdigit():
+            return None
+        return int(indexer_id_str)
 
     def init_plugin(self, config: dict = None):
         """
@@ -82,7 +149,6 @@ class ProwlarrIndexer(_PluginBase):
             config: Configuration dictionary from user settings
         """
         logger.info(f"【{self.plugin_name}】开始初始化插件")
-        logger.debug(f"【{self.plugin_name}】收到配置：{config}")
 
         # Stop existing services
         self.stop_service()
@@ -95,6 +161,13 @@ class ProwlarrIndexer(_PluginBase):
             self._proxy = config.get("proxy", False)
             self._cron = config.get("cron", "0 0 */12 * *")
             self._onlyonce = config.get("onlyonce", False)
+            safe_config = {
+                k: ("***" if k in ("api_key", "apikey") and v else v)
+                for k, v in config.items()
+            } if isinstance(config, dict) else config
+            logger.debug(f"【{self.plugin_name}】收到配置：{self._mask_sensitive(safe_config)}")
+        else:
+            logger.debug(f"【{self.plugin_name}】收到配置：None")
 
         # Validate configuration
         if not self._enabled:
@@ -126,7 +199,7 @@ class ProwlarrIndexer(_PluginBase):
                 self._scheduler.start()
                 logger.info(f"【{self.plugin_name}】定时同步任务已启动，周期：{self._cron}")
             except (ValueError, TypeError) as e:
-                logger.error(f"【{self.plugin_name}】定时任务创建失败：{str(e)}")
+                logger.error(f"【{self.plugin_name}】定时任务创建失败：{self._mask_sensitive(e)}")
 
         # Handle run once flag
         if self._onlyonce:
@@ -196,7 +269,7 @@ class ProwlarrIndexer(_PluginBase):
 
                     current_indexers.append(indexer_dict)
                 except Exception as e:
-                    logger.error(f"【{self.plugin_name}】构建索引器失败：{str(e)}")
+                    logger.error(f"【{self.plugin_name}】构建索引器失败：{self._mask_sensitive(e)}")
                     continue
 
             with self._indexers_lock:
@@ -205,7 +278,7 @@ class ProwlarrIndexer(_PluginBase):
             return True
 
         except Exception as e:
-            logger.error(f"【{self.plugin_name}】获取索引器异常：{str(e)}\n{traceback.format_exc()}")
+            logger.error(f"【{self.plugin_name}】获取索引器异常：{self._mask_sensitive(e)}\n{self._mask_sensitive(traceback.format_exc())}")
             return False
 
     def _sync_indexers(self) -> bool:
@@ -239,7 +312,7 @@ class ProwlarrIndexer(_PluginBase):
             return True
 
         except Exception as e:
-            logger.error(f"【{self.plugin_name}】同步索引器异常：{str(e)}\n{traceback.format_exc()}")
+            logger.error(f"【{self.plugin_name}】同步索引器异常：{self._mask_sensitive(e)}\n{self._mask_sensitive(traceback.format_exc())}")
             return False
 
     def _get_indexers_from_prowlarr(self) -> List[Dict[str, Any]]:
@@ -259,7 +332,7 @@ class ProwlarrIndexer(_PluginBase):
                 "Accept": "application/json"
             }
 
-            logger.debug(f"【{self.plugin_name}】正在获取索引器列表：{url}")
+            logger.debug(f"【{self.plugin_name}】正在获取索引器列表：{self._mask_sensitive(url)}")
 
             response = RequestUtils(
                 headers=headers,
@@ -272,14 +345,14 @@ class ProwlarrIndexer(_PluginBase):
 
             if response.status_code != 200:
                 logger.error(f"【{self.plugin_name}】API请求失败：HTTP {response.status_code}")
-                logger.debug(f"【{self.plugin_name}】响应内容：{response.text}")
+                logger.debug(f"【{self.plugin_name}】响应内容：{self._mask_sensitive(response.text)}")
                 return []
 
             try:
                 indexers = response.json()
             except Exception as e:
-                logger.error(f"【{self.plugin_name}】解析JSON失败：{str(e)}")
-                logger.debug(f"【{self.plugin_name}】响应内容：{response.text[:500]}")
+                logger.error(f"【{self.plugin_name}】解析JSON失败：{self._mask_sensitive(e)}")
+                logger.debug(f"【{self.plugin_name}】响应内容：{self._mask_sensitive(response.text[:500])}")
                 return []
 
             if not isinstance(indexers, list):
@@ -299,7 +372,7 @@ class ProwlarrIndexer(_PluginBase):
             return enabled_indexers
 
         except Exception as e:
-            logger.error(f"【{self.plugin_name}】获取索引器列表异常：{str(e)}\n{traceback.format_exc()}")
+            logger.error(f"【{self.plugin_name}】获取索引器列表异常：{self._mask_sensitive(e)}\n{self._mask_sensitive(traceback.format_exc())}")
             return []
 
     def _get_indexer_categories(self, indexer_name: int) -> Tuple[Optional[Dict[str, List[Dict[str, Any]]]], bool]:
@@ -333,7 +406,7 @@ class ProwlarrIndexer(_PluginBase):
             try:
                 indexer_detail = response.json()
             except Exception as e:
-                logger.debug(f"【{self.plugin_name}】解析索引器 {indexer_name} 详细信息失败：{str(e)}")
+                logger.debug(f"【{self.plugin_name}】解析索引器 {indexer_name} 详细信息失败：{self._mask_sensitive(e)}")
                 return None, False
 
             # Get capabilities -> categories
@@ -418,7 +491,7 @@ class ProwlarrIndexer(_PluginBase):
             return (result if result else None), False
 
         except Exception as e:
-            logger.debug(f"【{self.plugin_name}】获取索引器 {indexer_name} 分类信息异常：{str(e)}")
+            logger.debug(f"【{self.plugin_name}】获取索引器 {indexer_name} 分类信息异常：{self._mask_sensitive(e)}")
             return None, False
 
     def _build_indexer_dict(self, indexer: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
@@ -434,9 +507,8 @@ class ProwlarrIndexer(_PluginBase):
         indexer_name = indexer.get("id")
         indexer_title = indexer.get("name", str(indexer_name))
 
-        # Build domain identifier (matching ProwlarrExtend reference implementation)
-        # Replace author part with indexer_name: "prowlarr_indexer.claude" -> "prowlarr_indexer.{indexer_name}"
-        domain = self.PROWLARR_DOMAIN.replace(self.plugin_author.lower(), str(indexer_name))
+        # Build deterministic domain identifier: "prowlarr_indexer.{indexer_name}"
+        domain = f"{self.PROWLARR_DOMAIN_PREFIX}{indexer_name}"
 
         # Detect if indexer is public or private
         # Prowlarr privacy: "public" = 公开, "private" = 私有, "semiPrivate" = 半私有
@@ -459,6 +531,7 @@ class ProwlarrIndexer(_PluginBase):
         indexer_dict = {
             "id": f"{self.plugin_name}-{indexer_title}",
             "name": f"{self.plugin_name}-{indexer_title}",
+            "indexer_id": indexer_name,
             "url": f"{self._host.rstrip('/')}/api/v1/indexer/{indexer_name}",
             "domain": domain,
             "public": is_public,
@@ -599,7 +672,7 @@ class ProwlarrIndexer(_PluginBase):
                 self._original_async_search_all = None
                 logger.info(f"【{self.plugin_name}】搜索链异步补丁已恢复")
         except Exception as e:
-            logger.error(f"【{self.plugin_name}】恢复搜索链补丁失败：{e}")
+            logger.error(f"【{self.plugin_name}】恢复搜索链补丁失败：{self._mask_sensitive(e)}")
 
     @staticmethod
     def _get_en_keyword(mediainfo) -> Optional[str]:
@@ -647,7 +720,7 @@ class ProwlarrIndexer(_PluginBase):
                     if result:
                         results.extend(result)
                 except Exception as e:
-                    logger.error(f"【{self.plugin_name}】补充搜索异常：{e}")
+                    logger.error(f"【{self.plugin_name}】补充搜索异常：{self._mask_sensitive(e)}")
         logger.info(f"【{self.plugin_name}】英文标题补充搜索完成，关键词：{en_keyword}，获得 {len(results)} 个结果")
         return results
 
@@ -683,7 +756,7 @@ class ProwlarrIndexer(_PluginBase):
                 if result:
                     results.extend(result)
             except Exception as e:
-                logger.error(f"【{self.plugin_name}】补充异步搜索异常：{e}")
+                logger.error(f"【{self.plugin_name}】补充异步搜索异常：{self._mask_sensitive(e)}")
         logger.info(f"【{self.plugin_name}】英文标题补充异步搜索完成，关键词：{en_keyword}，获得 {len(results)} 个结果")
         return results
 
@@ -725,7 +798,7 @@ class ProwlarrIndexer(_PluginBase):
                 logger.info(f"【{self.plugin_name}】服务已停止，{indexer_count} 个索引器保留在站点管理中")
 
         except Exception as e:
-            logger.error(f"【{self.plugin_name}】停止服务异常：{str(e)}")
+            logger.error(f"【{self.plugin_name}】停止服务异常：{self._mask_sensitive(e)}")
 
     def get_module(self) -> Dict[str, Any]:
         """
@@ -795,15 +868,12 @@ class ProwlarrIndexer(_PluginBase):
         if site_prefix != self.plugin_name:
             return []
 
-        # Extract indexer ID from domain
-        domain = site.get("domain", "")
-        domain_clean = domain.replace("http://", "").replace("https://", "").rstrip("/")
-        indexer_name_str = domain_clean.split(".")[-1]
-        if not indexer_name_str or not indexer_name_str.isdigit():
-            logger.warning(f"【{self.plugin_name}】[refresh] 无法从domain提取索引器ID：{domain}")
+        # Extract indexer ID deterministically from explicit field or domain prefix
+        indexer_id = self._extract_indexer_id(site)
+        if indexer_id is None:
+            logger.warning(f"【{self.plugin_name}】[refresh] 无法从domain提取索引器ID：{site.get('domain', '')}")
             return []
 
-        indexer_id = int(indexer_name_str)
         logger.info(f"【{self.plugin_name}】开始浏览站点最新种子：{site_name}，索引器ID：{indexer_id}")
 
         try:
@@ -830,13 +900,13 @@ class ProwlarrIndexer(_PluginBase):
                     if torrent_info:
                         results.append(torrent_info)
                 except Exception as e:
-                    logger.error(f"【{self.plugin_name}】[refresh] 解析种子失败：{str(e)}")
+                    logger.error(f"【{self.plugin_name}】[refresh] 解析种子失败：{self._mask_sensitive(e)}")
 
             logger.info(f"【{self.plugin_name}】浏览完成：{site_name} 获取 {len(results)} 个种子")
             return results
 
         except Exception as e:
-            logger.error(f"【{self.plugin_name}】[refresh] 异常：{str(e)}\n{traceback.format_exc()}")
+            logger.error(f"【{self.plugin_name}】[refresh] 异常：{self._mask_sensitive(e)}\n{self._mask_sensitive(traceback.format_exc())}")
             return []
 
     async def async_refresh_torrents(
@@ -907,33 +977,16 @@ class ProwlarrIndexer(_PluginBase):
                 return results
 
 
-            # Extract indexer ID from domain (matching reference implementation)
-            # Domain format: prowlarr_indexer.{indexer_name}
+            # Extract indexer ID deterministically from site metadata or domain prefix
             domain = site.get("domain", "")
-            if not domain:
-                logger.warning(f"【{self.plugin_name}】站点缺少 domain 字段：{site_name}")
+            indexer_name = self._extract_indexer_id(site)
+            if indexer_name is None:
+                if not domain and site.get("indexer_id") is None:
+                    logger.warning(f"【{self.plugin_name}】站点缺少 domain 字段：{site_name}")
+                else:
+                    logger.warning(f"【{self.plugin_name}】从domain提取的索引器ID无效：{domain}")
                 return results
-
-            # Extract indexer ID from domain (matching reference implementation)
-            # domain 原始格式: "prowlarr_indexer.{indexer_name}"
-            # 但MoviePilot存储时会转换为URL格式: "http://prowlarr_indexer.{indexer_name}/"
-            # 需要先剥离URL格式，再提取ID
-            logger.debug(f"【{self.plugin_name}】准备从domain提取indexer_name，domain={domain}")
-
-            # 剥离URL格式：移除协议前缀和尾部斜杠
-            domain_clean = domain.replace("http://", "").replace("https://", "").rstrip("/")
-            logger.debug(f"【{self.plugin_name}】清理后的domain：{domain_clean}")
-
-            # 从清理后的domain提取ID（最后一个点后面的部分）
-            indexer_name_str = domain_clean.split(".")[-1]
-            logger.debug(f"【{self.plugin_name}】提取结果：indexer_name_str={indexer_name_str}")
-
-            if not indexer_name_str or not indexer_name_str.isdigit():
-                logger.warning(f"【{self.plugin_name}】从domain提取的索引器ID无效：{domain} -> '{indexer_name_str}'")
-                return results
-
-            indexer_name = int(indexer_name_str)
-            logger.debug(f"【{self.plugin_name}】从domain提取索引器ID：{indexer_name}")
+            logger.debug(f"【{self.plugin_name}】提取索引器ID：{indexer_name}")
 
             # Build search parameters
             search_params = self._build_search_params(
@@ -968,13 +1021,13 @@ class ProwlarrIndexer(_PluginBase):
                     else:
                         logger.debug(f"【{self.plugin_name}】项目 #{idx} 解析结果为 None")
                 except Exception as e:
-                    logger.error(f"【{self.plugin_name}】解析种子信息失败 #{idx}：{str(e)}\n{traceback.format_exc()}")
+                    logger.error(f"【{self.plugin_name}】解析种子信息失败 #{idx}：{self._mask_sensitive(e)}\n{self._mask_sensitive(traceback.format_exc())}")
                     continue
 
             logger.info(f"【{self.plugin_name}】搜索完成：{site_name} 从 {len(api_results)} 条原始结果中解析出 {len(results)} 个有效结果")
 
         except Exception as e:
-            logger.error(f"【{self.plugin_name}】搜索异常：{str(e)}\n{traceback.format_exc()}")
+            logger.error(f"【{self.plugin_name}】搜索异常：{self._mask_sensitive(e)}\n{self._mask_sensitive(traceback.format_exc())}")
 
         return results
 
@@ -1069,8 +1122,8 @@ class ProwlarrIndexer(_PluginBase):
                 "Accept": "application/json"
             }
 
-            logger.debug(f"【{self.plugin_name}】正在搜索 Prowlarr API: {url}")
-            logger.debug(f"【{self.plugin_name}】搜索参数：{params}")
+            logger.debug(f"【{self.plugin_name}】正在搜索 Prowlarr API: {self._mask_sensitive(url)}")
+            logger.debug(f"【{self.plugin_name}】搜索参数：{self._mask_sensitive(params)}")
 
             response = RequestUtils(
                 headers=headers,
@@ -1102,8 +1155,8 @@ class ProwlarrIndexer(_PluginBase):
                     if error_data and isinstance(error_data, dict):
                         error_message = self._parse_prowlarr_error(error_data)
                         if error_message:
-                            logger.warning(f"【{self.plugin_name}】{indexer_info}搜索失败：{error_message}")
-                except:
+                            logger.warning(f"【{self.plugin_name}】{indexer_info}搜索失败：{self._mask_sensitive(error_message)}")
+                except Exception:
                     pass
                 return []
 
@@ -1120,11 +1173,11 @@ class ProwlarrIndexer(_PluginBase):
 
                 logger.debug(f"【{self.plugin_name}】成功解析JSON，类型：{type(data)}")
             except Exception as e:
-                logger.error(f"【{self.plugin_name}】解析搜索结果JSON失败：{str(e)}")
+                logger.error(f"【{self.plugin_name}】解析搜索结果JSON失败：{self._mask_sensitive(e)}")
                 try:
                     response_text = response.text if hasattr(response, 'text') else ''
-                    logger.debug(f"【{self.plugin_name}】原始响应：{response_text[:500]}")
-                except:
+                    logger.debug(f"【{self.plugin_name}】原始响应：{self._mask_sensitive(response_text[:500])}")
+                except Exception:
                     pass
                 return []
 
@@ -1133,7 +1186,7 @@ class ProwlarrIndexer(_PluginBase):
                 indexer_info = f"索引器 [{indexer_name}] " if indexer_name else ""
                 error_message = self._parse_prowlarr_error(data)
                 if error_message:
-                    logger.warning(f"【{self.plugin_name}】{indexer_info}搜索失败：{error_message}")
+                    logger.warning(f"【{self.plugin_name}】{indexer_info}搜索失败：{self._mask_sensitive(error_message)}")
                     return []
                 # If not an error but still a dict, it's unexpected
                 logger.error(f"【{self.plugin_name}】{indexer_info}API返回格式错误：期望列表，得到字典")
@@ -1148,7 +1201,7 @@ class ProwlarrIndexer(_PluginBase):
             return data
 
         except Exception as e:
-            logger.error(f"【{self.plugin_name}】搜索API异常：{str(e)}\n{traceback.format_exc()}")
+            logger.error(f"【{self.plugin_name}】搜索API异常：{self._mask_sensitive(e)}\n{self._mask_sensitive(traceback.format_exc())}")
             return []
 
     def _parse_torrent_info(self, item: Dict[str, Any], site_name: str) -> Optional[TorrentInfo]:
@@ -1261,7 +1314,7 @@ class ProwlarrIndexer(_PluginBase):
             return torrent
 
         except Exception as e:
-            logger.error(f"【{self.plugin_name}】解析种子信息异常：{str(e)}")
+            logger.error(f"【{self.plugin_name}】解析种子信息异常：{self._mask_sensitive(e)}")
             return None
 
     @staticmethod
@@ -1324,11 +1377,11 @@ class ProwlarrIndexer(_PluginBase):
             if not message:
                 return None
 
-            # Return the message directly without translation
-            return message.strip()
+            # Return the message directly without translation (sanitized)
+            return self._mask_sensitive(message.strip())
 
         except Exception as e:
-            logger.debug(f"【{self.plugin_name}】解析错误响应失败：{str(e)}")
+            logger.debug(f"【{self.plugin_name}】解析错误响应失败：{self._mask_sensitive(e)}")
             return None
 
     @staticmethod
@@ -1615,6 +1668,9 @@ class ProwlarrIndexer(_PluginBase):
         """
         拼装插件详情页面，需要返回页面配置，同时附带数据
         """
+        with self._indexers_lock:
+            indexers = list(self._indexers)
+
         # Build status info
         status_info = []
         if self._enabled:
@@ -1625,23 +1681,23 @@ class ProwlarrIndexer(_PluginBase):
         if self._last_update:
             status_info.append(f'最后同步：{self._last_update.strftime("%Y-%m-%d %H:%M:%S")}')
 
-        status_info.append(f'索引器数量：{len(self._indexers)}')
+        status_info.append(f'索引器数量：{len(indexers)}')
 
-        # Build custom table rows so RSS column can use <a> hyperlinks
-        # Column layout: 索引器名称(5) | 隐私类型(2) | 站点domain(3) | RSS链接(2)
+        # Build custom table rows without exposing raw apikey in DOM
+        # Column layout: 索引器名称(4) | 隐私类型(2) | 站点domain(3) | RSS端点(3)
         header_row = {
             'component': 'VRow',
             'props': {'class': 'font-weight-bold text-caption align-center py-1 px-2'},
             'content': [
-                {'component': 'VCol', 'props': {'cols': 5}, 'content': [{'component': 'span', 'text': '索引器名称'}]},
+                {'component': 'VCol', 'props': {'cols': 4}, 'content': [{'component': 'span', 'text': '索引器名称'}]},
                 {'component': 'VCol', 'props': {'cols': 2}, 'content': [{'component': 'span', 'text': '隐私类型'}]},
                 {'component': 'VCol', 'props': {'cols': 3}, 'content': [{'component': 'span', 'text': '站点domain'}]},
-                {'component': 'VCol', 'props': {'cols': 2}, 'content': [{'component': 'span', 'text': 'RSS链接'}]},
+                {'component': 'VCol', 'props': {'cols': 3}, 'content': [{'component': 'span', 'text': 'RSS端点（已脱敏）'}]},
             ]
         }
 
         data_rows = []
-        for site in self._indexers:
+        for site in indexers:
             privacy = site.get("privacy", "private")
             if privacy == "public":
                 privacy_text = "公开"
@@ -1653,12 +1709,13 @@ class ProwlarrIndexer(_PluginBase):
             display_name = site.get("name", "Unknown")
             domain = site.get("domain", "N/A")
             rss_url = site.get("rss", "")
+            masked_rss = sanitize_url(rss_url) if rss_url else ""
 
             rss_col_content = (
-                [{'component': 'a',
-                  'props': {'href': rss_url, 'target': '_blank', 'title': rss_url},
-                  'text': '复制RSS链接'}]
-                if rss_url else
+                [{'component': 'span',
+                  'props': {'title': masked_rss, 'class': 'text-truncate d-inline-block', 'style': 'max-width: 100%'},
+                  'text': masked_rss}]
+                if masked_rss else
                 [{'component': 'span', 'text': '-'}]
             )
 
@@ -1666,10 +1723,10 @@ class ProwlarrIndexer(_PluginBase):
                 'component': 'VRow',
                 'props': {'class': 'text-caption align-center py-1 px-2'},
                 'content': [
-                    {'component': 'VCol', 'props': {'cols': 5, 'class': 'text-truncate'}, 'content': [{'component': 'span', 'text': display_name}]},
+                    {'component': 'VCol', 'props': {'cols': 4, 'class': 'text-truncate'}, 'content': [{'component': 'span', 'text': display_name}]},
                     {'component': 'VCol', 'props': {'cols': 2}, 'content': [{'component': 'span', 'text': privacy_text}]},
                     {'component': 'VCol', 'props': {'cols': 3, 'class': 'text-truncate'}, 'content': [{'component': 'span', 'text': domain}]},
-                    {'component': 'VCol', 'props': {'cols': 2}, 'content': rss_col_content},
+                    {'component': 'VCol', 'props': {'cols': 3, 'class': 'text-truncate'}, 'content': rss_col_content},
                 ]
             })
 
@@ -1695,7 +1752,7 @@ class ProwlarrIndexer(_PluginBase):
                     }
                 ]
             },
-            # ── 索引器列表（含 RSS 超链接列）────────────────
+            # ── 索引器列表（脱敏显示 RSS 端点）────────────────
             {
                 'component': 'VRow',
                 'content': [
@@ -1724,19 +1781,73 @@ class ProwlarrIndexer(_PluginBase):
                     }
                 ]
             },
+            # ── RSS 安全获取提示 ────────────────────────────
+            {
+                'component': 'VRow',
+                'content': [
+                    {
+                        'component': 'VCol',
+                        'props': {'cols': 12},
+                        'content': [
+                            {
+                                'component': 'VAlert',
+                                'props': {
+                                    'type': 'info',
+                                    'variant': 'tonal',
+                                    'text': '出于安全考虑，详情页已对 RSS URL 中的 apikey 进行脱敏且不渲染带密钥的超链接。如需手动复制完整 RSS 地址，请在登录状态下调用 GET /api/v1/plugin/ProwlarrIndexer/rss_url?indexer_id=<ID>（Bearer 鉴权）或在 Prowlarr 后台获取；系统站点管理内已自动写入可用 RSS 地址。'
+                                }
+                            }
+                        ]
+                    }
+                ]
+            },
         ]
 
         return page
 
     def get_indexers(self) -> List[Dict[str, Any]]:
         """
-        返回插件管理的索引器列表，供系统查询
+        返回插件管理的索引器列表，供系统查询（脱敏处理 RSS 中的 API 密钥）
 
         Returns:
             List of indexer dictionaries
         """
         with self._indexers_lock:
-            return list(self._indexers)
+            return [
+                {**idx, "rss": sanitize_url(idx["rss"])} if idx.get("rss") else dict(idx)
+                for idx in self._indexers
+            ]
+
+    def get_rss_url(self, indexer_id: Optional[int] = None) -> Dict[str, Any]:
+        """
+        Return the complete RSS URL for a specific Prowlarr indexer (Bearer-authenticated).
+
+        Args:
+            indexer_id: Prowlarr numeric indexer ID
+
+        Returns:
+            Dictionary containing RSS URL data or error message
+        """
+        if not self._enabled:
+            return {"success": False, "message": "插件未启用", "data": None}
+        if indexer_id is None:
+            return {"success": False, "message": "请提供 indexer_id 参数", "data": None}
+
+        with self._indexers_lock:
+            indexers = list(self._indexers)
+        for indexer in indexers:
+            if self._extract_indexer_id(indexer) == indexer_id:
+                return {
+                    "success": True,
+                    "message": "获取成功",
+                    "data": {
+                        "indexer_id": indexer_id,
+                        "name": indexer.get("name", ""),
+                        "domain": indexer.get("domain", ""),
+                        "rss": indexer.get("rss", ""),
+                    },
+                }
+        return {"success": False, "message": f"未找到索引器：{indexer_id}", "data": None}
 
     def api_search(self, keyword: str, indexer_id: int = None, mtype: str = None, page: int = 0) -> List[Dict[str, Any]]:
         """
@@ -1767,16 +1878,14 @@ class ProwlarrIndexer(_PluginBase):
 
         results = []
 
+        with self._indexers_lock:
+            indexer_snapshot = list(self._indexers)
+
         # 如果指定了索引器ID，只搜索该索引器
-        if indexer_id:
-            # 查找对应的索引器
+        if indexer_id is not None:
             target_indexer = None
-            for indexer in self._indexers:
-                domain = indexer.get("domain", "")
-                # 从domain中提取索引器ID
-                domain_clean = domain.replace("http://", "").replace("https://", "").rstrip("/")
-                idx_id_str = domain_clean.split(".")[-1]
-                if idx_id_str.isdigit() and int(idx_id_str) == indexer_id:
+            for indexer in indexer_snapshot:
+                if self._extract_indexer_id(indexer) == indexer_id:
                     target_indexer = indexer
                     break
 
@@ -1785,12 +1894,12 @@ class ProwlarrIndexer(_PluginBase):
                 results.extend(torrents)
         else:
             # 搜索所有索引器
-            for indexer in self._indexers:
+            for indexer in indexer_snapshot:
                 try:
                     torrents = self.search_torrents(indexer, keyword, media_type, page)
                     results.extend(torrents)
                 except Exception as e:
-                    logger.error(f"【{self.plugin_name}】搜索索引器 {indexer.get('name')} 失败：{str(e)}")
+                    logger.error(f"【{self.plugin_name}】搜索索引器 {indexer.get('name')} 失败：{self._mask_sensitive(e)}")
                     continue
 
         # 转换TorrentInfo对象为字典
@@ -1820,14 +1929,22 @@ class ProwlarrIndexer(_PluginBase):
         Returns:
             List of API endpoint definitions
         """
-        # 提供 API 端点返回索引器列表和搜索功能
+        # 提供 API 端点返回索引器列表、RSS链接获取和搜索功能
         return [
             {
                 "path": "/indexers",
                 "endpoint": self.get_indexers,
                 "methods": ["GET"],
                 "summary": "获取索引器列表",
-                "description": "返回所有已注册的 Prowlarr 索引器"
+                "description": "返回所有已注册的 Prowlarr 索引器（RSS 密钥已脱敏）"
+            },
+            {
+                "path": "/rss_url",
+                "endpoint": self.get_rss_url,
+                "methods": ["GET"],
+                "auth": "bear",
+                "summary": "获取索引器RSS链接",
+                "description": "按 indexer_id 获取指定索引器的完整 RSS 订阅地址（需 Bearer 登录态鉴权）"
             },
             {
                 "path": "/search",
@@ -2022,11 +2139,12 @@ class ProwlarrIndexer(_PluginBase):
             )
 
         except Exception as e:
-            logger.error(f"【{self.plugin_name}】远程搜索失败：{str(e)}\n{traceback.format_exc()}")
+            safe_err = self._mask_sensitive(e)
+            logger.error(f"【{self.plugin_name}】远程搜索失败：{safe_err}\n{self._mask_sensitive(traceback.format_exc())}")
             self.post_message(
                 channel=channel,
                 title="❌ Prowlarr搜索失败",
-                text=f"搜索过程中发生错误：{str(e)}",
+                text=f"搜索过程中发生错误：{safe_err}",
                 userid=user
             )
 
@@ -2040,7 +2158,10 @@ class ProwlarrIndexer(_PluginBase):
             user: 用户ID
         """
         try:
-            if not self._indexers:
+            with self._indexers_lock:
+                indexers = list(self._indexers)
+
+            if not indexers:
                 self.post_message(
                     channel=channel,
                     title="📋 Prowlarr站点列表",
@@ -2050,14 +2171,14 @@ class ProwlarrIndexer(_PluginBase):
                 return
 
             # 统计信息
-            total = len(self._indexers)
-            private_count = sum(1 for idx in self._indexers if idx.get("privacy") == "private")
-            semi_private_count = sum(1 for idx in self._indexers if idx.get("privacy") == "semiPrivate")
+            total = len(indexers)
+            private_count = sum(1 for idx in indexers if idx.get("privacy") == "private")
+            semi_private_count = sum(1 for idx in indexers if idx.get("privacy") == "semiPrivate")
 
             # 构建站点列表
             sites_text = f"共 {total} 个索引器（私有:{private_count} | 半私有:{semi_private_count}）\n\n"
 
-            for idx, indexer in enumerate(self._indexers, 1):
+            for idx, indexer in enumerate(indexers, 1):
                 # 隐私类型标识
                 privacy = indexer.get("privacy", "private")
                 if privacy == "private":
@@ -2082,11 +2203,12 @@ class ProwlarrIndexer(_PluginBase):
             )
 
         except Exception as e:
-            logger.error(f"【{self.plugin_name}】获取站点列表失败：{str(e)}\n{traceback.format_exc()}")
+            safe_err = self._mask_sensitive(e)
+            logger.error(f"【{self.plugin_name}】获取站点列表失败：{safe_err}\n{self._mask_sensitive(traceback.format_exc())}")
             self.post_message(
                 channel=channel,
                 title="❌ 获取站点列表失败",
-                text=f"发生错误：{str(e)}",
+                text=f"发生错误：{safe_err}",
                 userid=user
             )
 

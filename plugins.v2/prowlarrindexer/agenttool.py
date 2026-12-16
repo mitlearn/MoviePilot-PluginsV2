@@ -3,6 +3,7 @@
 Agent tools for ProwlarrIndexer plugin
 """
 
+import re
 from typing import Optional, Type
 
 from pydantic import BaseModel
@@ -11,6 +12,28 @@ from app.agent.tools.base import MoviePilotTool
 from app.core.plugin import PluginManager
 
 from .schemas import SearchTorrentsToolInput, ListIndexersToolInput
+
+
+def _extract_indexer_id(indexer: dict) -> str:
+    raw_id = indexer.get("indexer_id")
+    if raw_id is not None and raw_id != "":
+        return str(raw_id)
+    domain = str(indexer.get("domain", "") or "").strip()
+    if not domain:
+        return "N/A"
+    domain_clean = re.sub(r"^https?://", "", domain, flags=re.IGNORECASE).split("/", 1)[0]
+    prefix = "prowlarr_indexer."
+    if domain_clean.startswith(prefix):
+        extracted = domain_clean[len(prefix):]
+        return extracted if extracted else "N/A"
+    return "N/A"
+
+
+def _mask_error(err: Exception) -> str:
+    text = str(err)
+    text = re.sub(r'([?&](?:api_?key|x-api-key)=)[^&\s\'"}\])]+', r"\1***", text, flags=re.IGNORECASE)
+    text = re.sub(r'((?:["\']?)(?:api_?key|x-api-key)(?:["\']?)[ \t]*:[ \t]*["\']?)([^"\'\s,}\])]+)', r"\1***", text, flags=re.IGNORECASE)
+    return text
 
 
 class SearchTorrentsTool(MoviePilotTool):
@@ -47,8 +70,8 @@ class SearchTorrentsTool(MoviePilotTool):
     async def run(
         self,
         keyword: str,
-        mtype: str | None = None,
-        indexer_id: int | None = None,
+        mtype: Optional[str] = None,
+        indexer_id: Optional[int] = None,
         **kwargs
     ) -> str:
         """
@@ -71,7 +94,7 @@ class SearchTorrentsTool(MoviePilotTool):
             if not plugin_instance:
                 return "❌ ProwlarrIndexer 插件未运行"
 
-            if not plugin_instance._enabled:
+            if not plugin_instance.get_state():
                 return "❌ ProwlarrIndexer 插件未启用"
 
             # 调用插件的搜索API
@@ -123,7 +146,7 @@ class SearchTorrentsTool(MoviePilotTool):
             return "\n".join(result_lines)
 
         except Exception as e:
-            return f"❌ 搜索失败: {str(e)}"
+            return f"❌ 搜索失败: {_mask_error(e)}"
 
 
 class ListIndexersTool(MoviePilotTool):
@@ -163,7 +186,7 @@ class ListIndexersTool(MoviePilotTool):
             if not plugin_instance:
                 return "❌ ProwlarrIndexer 插件未运行"
 
-            if not plugin_instance._enabled:
+            if not plugin_instance.get_state():
                 return "❌ ProwlarrIndexer 插件未启用"
 
             # 获取索引器列表
@@ -200,12 +223,11 @@ class ListIndexersTool(MoviePilotTool):
                     site_name = site_name[len(plugin_prefix):]
 
                 # 提取索引器ID
-                domain = indexer.get("domain", "")
-                indexer_id = domain.split(".")[-1] if domain else "N/A"
+                indexer_id = _extract_indexer_id(indexer)
 
                 result_lines.append(f"{idx}. {privacy_icon} {site_name} (ID:{indexer_id})")
 
             return "\n".join(result_lines)
 
         except Exception as e:
-            return f"❌ 获取索引器列表失败: {str(e)}"
+            return f"❌ 获取索引器列表失败: {_mask_error(e)}"
