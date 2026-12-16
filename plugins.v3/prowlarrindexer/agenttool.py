@@ -1,33 +1,68 @@
 # -*- coding: utf-8 -*-
 """
-Agent tools for ProwlarrIndexer plugin
+Agent tools for ProwlarrIndexer V3 plugin (clone-safe & true async).
 """
 
-from typing import Optional, Type
+import asyncio
+from typing import Any, List, Optional, Tuple, Type
 
 from pydantic import BaseModel
 
 from app.agent.tools.base import MoviePilotTool
-from app.sdk.plugin.manager import PluginManager
+from app.sdk.plugin import PluginManager
 
-from .schemas import SearchTorrentsToolInput, ListIndexersToolInput
+from .models import ListIndexersToolInput, SearchTorrentsToolInput
+from .parser import extract_indexer_id, sanitize_url
+
+
+def _resolve_running_plugins(
+    target_class_name: str = "ProwlarrIndexer",
+    instance_id: Optional[str] = None,
+) -> Tuple[List[Tuple[str, Any]], bool]:
+    """
+    Find running plugin instances (including V3 virtual clones).
+
+    Returns:
+        (active_instances, found_any_instance)
+    """
+    running = PluginManager().running_plugins or {}
+    matched: List[Tuple[str, Any]] = []
+    for plugin_id, instance in running.items():
+        if instance is None:
+            continue
+        cls_names = [cls.__name__ for cls in type(instance).__mro__]
+        is_match = (
+            plugin_id == target_class_name
+            or plugin_id.startswith(f"{target_class_name}_")
+            or target_class_name in cls_names
+        )
+        if not is_match:
+            continue
+        if instance_id and plugin_id != instance_id:
+            continue
+        matched.append((plugin_id, instance))
+
+    if not matched:
+        return [], False
+
+    active = [
+        (pid, inst)
+        for pid, inst in matched
+        if callable(getattr(inst, "get_state", None)) and inst.get_state()
+    ]
+    return active, True
 
 
 class SearchTorrentsTool(MoviePilotTool):
     """Prowlarr搜索种子工具"""
 
-    # 工具名称
     name: str = "prowlarr_search_torrents"
-
-    # 工具描述
     description: str = (
         "Search for torrents across all Prowlarr indexers. "
-        "Use this when the user wants to find movies or TV shows torrents. "
+        "Use this when the user wants to find movies, TV shows, or music torrents. "
         "Supports keyword search and IMDb ID search (format: tt1234567). "
-        "Can filter by media type (movie/tv) and specific indexer."
+        "Can filter by media type (movie/tv/music) and specific indexer."
     )
-
-    # 输入参数模型
     args_schema: Type[BaseModel] = SearchTorrentsToolInput
 
     def get_tool_message(self, **kwargs) -> Optional[str]:
@@ -35,177 +70,175 @@ class SearchTorrentsTool(MoviePilotTool):
         keyword = kwargs.get("keyword", "")
         mtype = kwargs.get("mtype")
         indexer_id = kwargs.get("indexer_id")
+        instance_id = kwargs.get("instance_id")
 
         message = f"正在通过Prowlarr搜索: {keyword}"
         if mtype:
             message += f" (类型: {mtype})"
         if indexer_id:
             message += f" (索引器ID: {indexer_id})"
-
+        if instance_id:
+            message += f" (实例: {instance_id})"
         return message
 
     async def run(
         self,
         keyword: str,
-        mtype: str | None = None,
-        indexer_id: int | None = None,
-        **kwargs
+        mtype: Optional[str] = None,
+        indexer_id: Optional[int] = None,
+        instance_id: Optional[str] = None,
+        **kwargs,
     ) -> str:
-        """
-        执行种子搜索
-
-        Args:
-            keyword: 搜索关键词或IMDb ID
-            mtype: 媒体类型 (movie/tv)
-            indexer_id: 指定索引器ID
-            **kwargs: 其他参数，包含 explanation
-
-        Returns:
-            搜索结果的格式化字符串
-        """
+        """执行异步种子搜索，支持 V3 虚拟分身。"""
         try:
-            # 获取插件实例
-            plugins = PluginManager().running_plugins
-            plugin_instance = plugins.get("ProwlarrIndexer")
-
-            if not plugin_instance:
+            active_instances, found_any = _resolve_running_plugins(
+                "ProwlarrIndexer",
+                instance_id=instance_id,
+            )
+            if not found_any:
                 return "❌ ProwlarrIndexer 插件未运行"
-
-            if not plugin_instance._enabled:
+            if not active_instances:
                 return "❌ ProwlarrIndexer 插件未启用"
 
-            # 调用插件的搜索API
-            results = plugin_instance.api_search(
-                keyword=keyword,
-                indexer_id=indexer_id,
-                mtype=mtype,
-                page=0
+            async def _search_one(pid: str, inst: Any) -> Tuple[str, List[dict]]:
+                items = await inst.async_api_search(
+                    keyword=keyword,
+                    indexer_id=indexer_id,
+                    mtype=mtype,
+                    page=0,
+                )
+                return pid, list(items or [])
+
+            gathered = await asyncio.gather(
+                *(_search_one(pid, inst) for pid, inst in active_instances),
+                return_exceptions=True,
             )
+
+            results: List[dict] = []
+            multi_instance = len(active_instances) > 1
+            for item in gathered:
+                if isinstance(item, BaseException):
+                    continue
+                pid, torrents = item
+                for torrent in torrents:
+                    entry = dict(torrent)
+                    if multi_instance:
+                        entry["_instance"] = pid
+                    results.append(entry)
 
             if not results:
                 return f"📭 未找到结果：关键词 '{keyword}'"
 
-            # 格式化结果（显示前5条）
             max_display = 5
             result_lines = [
                 f"✅ 找到 {len(results)} 条结果，显示前 {min(len(results), max_display)} 条：\n"
             ]
 
             for idx, torrent in enumerate(results[:max_display], 1):
-                # 格式化大小
-                size_gb = torrent['size'] / (1024**3) if torrent['size'] > 0 else 0
-
-                # 促销标志
+                size_gb = torrent["size"] / (1024**3) if torrent.get("size", 0) > 0 else 0
                 promo = []
-                if torrent['downloadvolumefactor'] == 0.0:
+                if torrent.get("downloadvolumefactor") == 0.0:
                     promo.append("🆓")
-                elif torrent['downloadvolumefactor'] == 0.5:
+                elif torrent.get("downloadvolumefactor") == 0.5:
                     promo.append("50%")
-                if torrent['uploadvolumefactor'] == 2.0:
+                if torrent.get("uploadvolumefactor") == 2.0:
                     promo.append("2xUp")
-                promo_str = " ".join(promo) if promo else ""
+                promo_str = " ".join(promo)
 
-                result_lines.append(
-                    f"{idx}. {torrent['title']}\n"
-                    f"   大小: {size_gb:.2f}GB | 做种: {torrent['seeders']} | 下载: {torrent['peers']}\n"
-                    f"   站点: {torrent['site_name']}"
+                site_label = torrent.get("site_name", "")
+                if torrent.get("_instance"):
+                    site_label = f"{site_label} [{torrent['_instance']}]"
+
+                line = (
+                    f"{idx}. {torrent.get('title', '')}\n"
+                    f"   大小: {size_gb:.2f}GB | 做种: {torrent.get('seeders', 0)} | 下载: {torrent.get('peers', 0)}\n"
+                    f"   站点: {site_label}"
                 )
-
-                # 显示完成数
-                if torrent.get('grabs'):
-                    result_lines[-1] += f" | 完成: {torrent['grabs']}"
-
+                if torrent.get("grabs"):
+                    line += f" | 完成: {torrent['grabs']}"
+                result_lines.append(line)
                 if promo_str:
                     result_lines.append(f"   促销: {promo_str}")
-
                 result_lines.append("")
 
             return "\n".join(result_lines)
-
-        except Exception as e:
-            return f"❌ 搜索失败: {str(e)}"
+        except Exception as exc:
+            return f"❌ 搜索失败: {sanitize_url(exc)}"
 
 
 class ListIndexersTool(MoviePilotTool):
     """Prowlarr索引器列表工具"""
 
-    # 工具名称
     name: str = "prowlarr_list_indexers"
-
-    # 工具描述
     description: str = (
         "List all available Prowlarr indexers. "
         "Use this when the user wants to know which indexers are registered and available for searching."
     )
-
-    # 输入参数模型
     args_schema: Type[BaseModel] = ListIndexersToolInput
 
     def get_tool_message(self, **kwargs) -> Optional[str]:
         """根据参数生成友好的提示消息"""
         return "正在获取Prowlarr索引器列表"
 
-    async def run(self, **kwargs) -> str:
-        """
-        获取索引器列表
-
-        Args:
-            **kwargs: 其他参数，包含 explanation
-
-        Returns:
-            索引器列表的格式化字符串
-        """
+    async def run(
+        self,
+        instance_id: Optional[str] = None,
+        **kwargs,
+    ) -> str:
+        """获取索引器列表，支持 V3 虚拟分身。"""
         try:
-            # 获取插件实例
-            plugins = PluginManager().running_plugins
-            plugin_instance = plugins.get("ProwlarrIndexer")
-
-            if not plugin_instance:
+            active_instances, found_any = _resolve_running_plugins(
+                "ProwlarrIndexer",
+                instance_id=instance_id,
+            )
+            if not found_any:
                 return "❌ ProwlarrIndexer 插件未运行"
-
-            if not plugin_instance._enabled:
+            if not active_instances:
                 return "❌ ProwlarrIndexer 插件未启用"
 
-            # 获取索引器列表
-            indexers = plugin_instance.get_indexers()
+            sections: List[str] = []
+            for pid, inst in active_instances:
+                indexers = inst.get_indexers()
+                if not indexers:
+                    sections.append(f"📋 [{pid}] 当前没有已同步的Prowlarr索引器")
+                    continue
 
-            if not indexers:
-                return "📋 当前没有已注册的Prowlarr索引器"
+                total = len(indexers)
+                private_count = sum(
+                    1 for idx in indexers if str(idx.get("privacy", "")).lower() == "private"
+                )
+                semi_private_count = sum(
+                    1 for idx in indexers if str(idx.get("privacy", "")).lower() == "semiprivate"
+                )
 
-            # 统计信息
-            total = len(indexers)
-            private_count = sum(1 for idx in indexers if idx.get("privacy") == "private")
-            semi_private_count = sum(1 for idx in indexers if idx.get("privacy") == "semiPrivate")
+                header = (
+                    f"📋 **Prowlarr索引器列表 ({pid})**"
+                    if len(active_instances) > 1
+                    else "📋 **Prowlarr索引器列表**"
+                )
+                lines = [
+                    header,
+                    f"共 {total} 个索引器（私有:{private_count} | 半私有:{semi_private_count}）\n",
+                ]
+                prefix = f"{inst.plugin_name}-"
+                for idx, indexer in enumerate(indexers, 1):
+                    privacy = str(indexer.get("privacy", "private")).lower()
+                    if privacy == "private":
+                        privacy_icon = "🔒"
+                    elif privacy == "semiprivate":
+                        privacy_icon = "🔓"
+                    else:
+                        privacy_icon = "🌐"
 
-            # 构建列表
-            result_lines = [
-                f"📋 **Prowlarr索引器列表**",
-                f"共 {total} 个索引器（私有:{private_count} | 半私有:{semi_private_count}）\n"
-            ]
+                    site_name = str(indexer.get("name") or "Unknown")
+                    if site_name.startswith(prefix):
+                        site_name = site_name[len(prefix) :]
 
-            for idx, indexer in enumerate(indexers, 1):
-                # 隐私类型标识
-                privacy = indexer.get("privacy", "private")
-                if privacy == "private":
-                    privacy_icon = "🔒"
-                elif privacy == "semiPrivate":
-                    privacy_icon = "🔓"
-                else:
-                    privacy_icon = "🌐"
+                    extracted_id = extract_indexer_id(indexer)
+                    id_label = str(extracted_id) if extracted_id is not None else "N/A"
+                    lines.append(f"{idx}. {privacy_icon} {site_name} (ID:{id_label})")
+                sections.append("\n".join(lines))
 
-                # 站点名称（去掉插件前缀）
-                site_name = indexer.get("name", "Unknown")
-                plugin_prefix = "Prowlarr索引器-"
-                if site_name.startswith(plugin_prefix):
-                    site_name = site_name[len(plugin_prefix):]
-
-                # 提取索引器ID
-                domain = indexer.get("domain", "")
-                indexer_id = domain.split(".")[-1] if domain else "N/A"
-
-                result_lines.append(f"{idx}. {privacy_icon} {site_name} (ID:{indexer_id})")
-
-            return "\n".join(result_lines)
-
-        except Exception as e:
-            return f"❌ 获取索引器列表失败: {str(e)}"
+            return "\n\n".join(sections)
+        except Exception as exc:
+            return f"❌ 获取索引器列表失败: {sanitize_url(exc)}"

@@ -1,0 +1,218 @@
+.mp-trakt-cfg {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 4px 2px;
+}
+
+.mp-trakt-cfg__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mp-trakt-cfg__title-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mp-trakt-cfg__title {
+  font-size: 1.05rem;
+  font-weight: 600;
+}
+
+.mp-trakt-cfg__subtitle {
+  font-size: 0.8rem;
+  opacity: 0.72;
+}
+
+.mp-trakt-cfg__section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.mp-trakt-cfg__section-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+}
+
+.mp-trakt-cfg__mode-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 720px) {
+  .mp-trakt-cfg__mode-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mp-trakt-cfg__mode-card {
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  border-radius: 10px;
+  padding: 12px 14px;
+  cursor: pointer;
+  transition: border-color 0.2s ease, background-color 0.2s ease;
+}
+
+.mp-trakt-cfg__mode-card--active {
+  border-color: rgb(var(--v-theme-primary, 25, 118, 210));
+  background: rgba(25, 118, 210, 0.06);
+}
+
+.mp-trakt-cfg__mode-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.mp-trakt-cfg__mode-name {
+  font-weight: 600;
+  font-size: 0.92rem;
+}
+
+.mp-trakt-cfg__mode-desc {
+  font-size: 0.8rem;
+  line-height: 1.45;
+  opacity: 0.78;
+}
+
+.mp-trakt-cfg__pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 2px 8px;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.mp-trakt-cfg__pill--green {
+  background: rgba(46, 125, 50, 0.16);
+  color: #2e7d32;
+}
+
+.mp-trakt-cfg__pill--blue {
+  background: rgba(25, 118, 210, 0.16);
+  color: #1976d2;
+}
+
+.mp-trakt-cfg__auth-panel {
+  border-radius: 10px;
+}
+
+.mp-trakt-cfg__auth-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.mp-trakt-cfg__status-ok {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.82rem;
+  color: #2e7d32;
+  font-weight: 500;
+}
+
+.mp-trakt-cfg__alert {
+  margin-top: 12px;
+}
+
+.mp-trakt-cfg__alert--top {
+  margin-top: 0;
+  margin-bottom: 12px;
+}
+
+.mp-trakt-cfg__device-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  border: 1px dashed rgba(25, 118, 210, 0.45);
+  background: rgba(25, 118, 210, 0.04);
+}
+
+.mp-trakt-cfg__device-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mp-trakt-cfg__device-label {
+  font-size: 0.8rem;
+  opacity: 0.78;
+}
+
+.mp-trakt-cfg__device-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  margin-top: 4px;
+}
+
+.mp-trakt-cfg__device-btns {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mp-trakt-cfg__device-poll {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+  font-size: 0.82rem;
+}
+
+.mp-trakt-cfg__cron-presets {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 6px;
+}
+
+.mp-trakt-cfg__lists-editor {
+  margin-top: 14px;
+}
+
+.mp-trakt-cfg__lists-label {
+  font-size: 0.82rem;
+  opacity: 0.8;
+  margin-bottom: 6px;
+}
+
+.mp-trakt-cfg__lists-input-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+.mp-trakt-cfg__chips {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.mp-trakt-cfg__switches {
+  margin-top: 10px;
+}
+
+.mp-trakt-cfg__footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 6px;
+}

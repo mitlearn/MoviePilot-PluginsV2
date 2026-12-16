@@ -1,0 +1,248 @@
+.mp-trakt-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 8px 4px;
+}
+
+.mp-trakt-page__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mp-trakt-page__brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mp-trakt-page__title {
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+
+.mp-trakt-page__subtitle {
+  font-size: 0.82rem;
+  opacity: 0.72;
+}
+
+.mp-trakt-page__header-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.mp-trakt-page__kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 960px) {
+  .mp-trakt-page__kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .mp-trakt-page__kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.mp-trakt-page__kpi-card {
+  border-radius: 10px;
+}
+
+.mp-trakt-page__kpi-inner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.mp-trakt-page__kpi-label {
+  font-size: 0.78rem;
+  opacity: 0.72;
+}
+
+.mp-trakt-page__kpi-val {
+  font-size: 1.08rem;
+  font-weight: 700;
+}
+
+.mp-trakt-page__kpi-val--sm {
+  font-size: 0.9rem;
+}
+
+.mp-trakt-page__toolbar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.mp-trakt-page__search {
+  flex: 1 1 220px;
+}
+
+.mp-trakt-page__filter {
+  flex: 0 1 160px;
+  min-width: 140px;
+}
+
+.mp-trakt-page__empty {
+  text-align: center;
+  padding: 40px 12px;
+  opacity: 0.65;
+}
+
+.mp-trakt-page__poster-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(310px, 1fr));
+  gap: 12px;
+}
+
+.mp-trakt-page__poster-card {
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.mp-trakt-page__poster-row {
+  display: flex;
+  gap: 12px;
+  padding: 10px;
+}
+
+.mp-trakt-page__poster-thumb {
+  width: 72px;
+  height: 108px;
+  border-radius: 6px;
+  overflow: hidden;
+  flex-shrink: 0;
+  background: rgba(128, 128, 128, 0.14);
+}
+
+.mp-trakt-page__poster-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.mp-trakt-page__poster-placeholder {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0.5;
+}
+
+.mp-trakt-page__poster-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mp-trakt-page__card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.mp-trakt-page__item-link {
+  color: inherit;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.mp-trakt-page__item-link:hover {
+  text-decoration: underline;
+}
+
+.mp-trakt-page__item-title {
+  font-weight: 600;
+}
+
+.mp-trakt-page__badges {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.mp-trakt-page__meta {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.76rem;
+  opacity: 0.72;
+  gap: 8px;
+}
+
+.mp-trakt-page__table-wrap {
+  border-radius: 10px;
+  overflow-x: auto;
+}
+
+.mp-trakt-page__table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+}
+
+.mp-trakt-page__table th,
+.mp-trakt-page__table td {
+  text-align: left;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.18);
+}
+
+.mp-trakt-page__pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.mp-trakt-page__page-info {
+  font-size: 0.82rem;
+  opacity: 0.72;
+}
+
+.mp-trakt-page__dialog {
+  border-radius: 12px;
+}
+
+.mp-trakt-page__dialog-target {
+  margin-bottom: 12px;
+}
+
+.mp-trakt-page__delete-options {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.mp-trakt-page__delete-opt {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  cursor: pointer;
+  font-size: 0.86rem;
+}
+
+.mp-trakt-page__delete-opt--active {
+  border-color: rgb(var(--v-theme-primary, 25, 118, 210));
+  background: rgba(25, 118, 210, 0.06);
+}

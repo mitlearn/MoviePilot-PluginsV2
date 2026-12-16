@@ -1,0 +1,121 @@
+.mp-jackett-cfg {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 4px 2px;
+}
+.mp-jackett-cfg .cfg-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.mp-jackett-cfg .cfg-title-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.mp-jackett-cfg .cfg-title-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mp-jackett-cfg .cfg-title {
+  font-size: 1.08rem;
+  font-weight: 600;
+}
+.mp-jackett-cfg .cfg-subtitle {
+  font-size: 0.82rem;
+  opacity: 0.72;
+}
+.mp-jackett-cfg .cfg-enable-box {
+  display: flex;
+  align-items: center;
+}
+.mp-jackett-cfg .cfg-card {
+  padding: 14px 16px;
+  border-radius: 10px;
+}
+.mp-jackett-cfg .cfg-section-title {
+  font-size: 0.88rem;
+  font-weight: 600;
+  margin-bottom: 12px;
+  opacity: 0.9;
+}
+.mp-jackett-cfg .cfg-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.mp-jackett-cfg .cfg-switch-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.mp-jackett-cfg .cfg-test-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+.mp-jackett-cfg .cfg-test-hint {
+  font-size: 0.8rem;
+  opacity: 0.68;
+}
+.mp-jackett-cfg .cfg-inline-alert {
+  margin-top: 10px;
+}
+.mp-jackett-cfg .cfg-linkage-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.mp-jackett-cfg .cfg-linkage-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 8px;
+  font-size: 0.8rem;
+  background: rgba(128, 128, 128, 0.1);
+  border: 1px solid rgba(128, 128, 128, 0.22);
+}
+.mp-jackett-cfg .cfg-guide-box {
+  border-radius: 10px;
+  border: 1px solid rgba(128, 128, 128, 0.22);
+  overflow: hidden;
+}
+.mp-jackett-cfg .cfg-guide-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  font-size: 0.86rem;
+  font-weight: 500;
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+}
+.mp-jackett-cfg .cfg-guide-body {
+  padding: 4px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 0.82rem;
+  opacity: 0.82;
+}
+.mp-jackett-cfg .cfg-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  padding-top: 6px;
+}
+@media (max-width: 720px) {
+  .mp-jackett-cfg .cfg-grid-2 {
+    grid-template-columns: 1fr;
+  }
+}
