@@ -9,8 +9,17 @@ __pycache__/
 # Environments
 .env
 .venv
+.venv/
 env/
 venv/
+
+# Node / Frontend build artifacts
+node_modules/
+dist/plugins/
+
+# Binaries / test outputs
+*.exe
+*.test
 
 # IDEs
 .idea/

@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "name": "mitlearn Plugin Registry",
+  "description": "MoviePilot-Neo-Go Go 生态索引器插件源（ProwlarrIndexer / JackettIndexer）",
+  "updated_at": "2026-12-16T00:00:00Z",
+  "plugins": [
+    {
+      "id": "JackettIndexer",
+      "name": "Jackett索引器",
+      "version": "1.0.0",
+      "api_version": 1,
+      "runtime": "binary",
+      "description": "集成 Jackett Torznab 协议私有与半私有索引器搜索、RSS 桥、NeoLex v2 试搜沙盒及 neo.sites.json 热更新导出。",
+      "author": "mitlearn",
+      "author_url": "https://github.com/mitlearn/MoviePilot-PluginsV2",
+      "icon": "icon.png",
+      "label": "站点,jackett,search,rss",
+      "min_core_version": "v1.0.0",
+      "permissions": [
+        "kv:read",
+        "kv:write",
+        "config:read",
+        "config:write",
+        "site:read",
+        "media:recognize",
+        "metadata:read",
+        "ui:esm"
+      ],
+      "artifacts": {
+        "linux/amd64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/JackettIndexer-1.0.0-linux-amd64.tar.gz",
+          "sha256": ""
+        },
+        "linux/arm64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/JackettIndexer-1.0.0-linux-arm64.tar.gz",
+          "sha256": ""
+        },
+        "linux/arm/v7": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/JackettIndexer-1.0.0-linux-armv7.tar.gz",
+          "sha256": ""
+        },
+        "darwin/arm64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/JackettIndexer-1.0.0-darwin-arm64.tar.gz",
+          "sha256": ""
+        }
+      }
+    },
+    {
+      "id": "ProwlarrIndexer",
+      "name": "Prowlarr索引器",
+      "version": "1.0.0",
+      "api_version": 1,
+      "runtime": "binary",
+      "description": "集成 Prowlarr 私有与半私有索引器搜索、Torznab RSS 桥、NeoLex v2 试搜沙盒及 neo.sites.json 热更新导出。",
+      "author": "mitlearn",
+      "author_url": "https://github.com/mitlearn/MoviePilot-PluginsV2",
+      "icon": "icon.png",
+      "label": "站点,prowlarr,search,rss",
+      "min_core_version": "v1.0.0",
+      "permissions": [
+        "kv:read",
+        "kv:write",
+        "config:read",
+        "config:write",
+        "site:read",
+        "media:recognize",
+        "metadata:read",
+        "ui:esm"
+      ],
+      "artifacts": {
+        "linux/amd64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/ProwlarrIndexer-1.0.0-linux-amd64.tar.gz",
+          "sha256": ""
+        },
+        "linux/arm64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/ProwlarrIndexer-1.0.0-linux-arm64.tar.gz",
+          "sha256": ""
+        },
+        "linux/arm/v7": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/ProwlarrIndexer-1.0.0-linux-armv7.tar.gz",
+          "sha256": ""
+        },
+        "darwin/arm64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/ProwlarrIndexer-1.0.0-darwin-arm64.tar.gz",
+          "sha256": ""
+        }
+      }
+    }
+  ]
+}

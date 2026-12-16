@@ -2,221 +2,104 @@
 
 <div align="center">
 
-![Version](https://img.shields.io/badge/version-2.0.0-blue.svg)
-![MoviePilot](https://img.shields.io/badge/MoviePilot-v2.x%20%2F%20v3.x-green.svg)
-![License](https://img.shields.io/badge/license-MIT-green.svg)
+![MoviePilot](https://img.shields.io/badge/MoviePilot-V2%20%7C%20V3%20%7C%20Neo--Go-6C5AE0.svg)
+![License](https://img.shields.io/badge/license-MIT-34D399.svg)
 
-**MoviePilot 插件合集：索引器集成 & 观影列表同步**
+**跨三代架构的 MoviePilot 插件集合：索引器聚合集成 & Trakt 观影同步**
 
-> [!NOTE]
-> 本仓库同时支持 MoviePilot V2 与 V3：
-> - `plugins.v2/` — 适配 MoviePilot v2.x（`package.v2.json`）
-> - `plugins.v3/` — 适配 MoviePilot v3.x（`package.v3.json`，`system_version >=3.0.0`）
-
-[简介](#-简介) •
-[插件列表](#-插件列表) •
-[快速开始](#-快速开始) •
-[文档](#-文档)
+[生态矩阵](#-生态矩阵与版本映射) •
+[V3 核心特性](#-moviepilot-v3-升级亮点) •
+[Neo-Go 使用指引](#-moviepilot-neo-go-接入指引) •
+[Trakt 双模式](#-traktsync-20252026-双认证模式) •
+[开发与门禁](#-开发测试与-ci-门禁)
 
 </div>
 
 ---
 
-## 📖 简介
+## 📦 生态矩阵与版本映射
 
-> [!IMPORTANT]
-> 本项目由 AI Coding 而成。如遇问题，请在 Issues 中详细描述问题现象、错误日志及复现步骤。AI 能理解的问题就能修复，否则请自行动手并提交 PR，我们欢迎所有贡献！
+| 代际 / 宿主 | 目录与清单 | 包含插件 | 适用版本 | 核心技术栈 |
+|---|---|---|---|---|
+| **MoviePilot V2** | `plugins.v2/`<br>[package.v2.json](package.v2.json) | `ProwlarrIndexer` (`v1.8.0`)<br>`JackettIndexer` (`v1.8.0`)<br>`TraktSync` (`v0.6.0`) | `<3.0.0` | Python V2 插件接口、安全 XML/日志脱敏与 Trakt 双认证回溯修复 |
+| **MoviePilot V3** | `plugins.v3/`<br>[package.v3.json](package.v3.json) | `ProwlarrIndexer` (`v3.1.0`)<br>`JackettIndexer` (`v3.1.0`)<br>`TraktSync` (`v3.1.0`) | `>=3.0.0` | 纯 `app.sdk.*`、真异步并发、`ZoneInfo` 宿主调度、Pydantic `schemas.Response[T]`、Vue 3 Module Federation 工作台 |
+| **MoviePilot-Neo-Go** | `plugins.neo/`<br>[registry.json](registry.json) | `ProwlarrIndexer` (`v1.0.0`)<br>`JackettIndexer` (`v1.0.0`) | `Neo-Go >= v1.0.0` | Go 1.27 独立进程 (`api_version: 1`)、UDS RPC、MCP 只读工具、工作流动作、`neo.sites.json` 导出、Quiet Workbench UI |
 
-本项目为 MoviePilot 提供三个实用插件，帮助您扩展站点搜索能力和自动化观影管理。
-
----
-
-## 🔌 插件列表
-
-### 索引器集成插件
-
-#### Prowlarr 索引器
-
-**[查看详细文档 →](plugins.v2/prowlarrindexer/README.md)**
-
-集成 Prowlarr 的所有已配置索引器到 MoviePilot。
-
-**核心功能**：
-- ✅ 自动同步 Prowlarr 索引器
-- ✅ 统一搜索接口（支持 IMDb ID）
-- ✅ 站点分类和促销识别
-- ✅ 智能过滤（仅索引私有和半公开站点）
-- ✅ 定时同步、代理支持
-- ✅ API 接口、远程命令、AI 智能体工具
+> [!NOTE]
+> `TraktSync` 暂不移植至 `moviepilot-neo-go`（因 Trakt 免费账号 1 个活跃应用限制，优先保障 MoviePilot V2/V3 的免 OAuth 公开模式体验）。
 
 ---
 
-#### Jackett 索引器
+## ✨ MoviePilot V3 升级亮点
 
-**[查看详细文档 →](plugins.v2/jackettindexer/README.md)**
+### 1. `ProwlarrIndexer` & `JackettIndexer` (`v3.1.0`)
+- **站点管理一致体验**：保留虚拟站点注册（无 `"search"` 键避免 `SiteSpider` 误报错），通过只读 `ContextVar` 搜索桥透传当前搜索选站与 `mediainfo`，完全遵循「站点管理」勾选范围且消除旧版双搜猴子补丁。
+- **真异步高并发**：Prowlarr 单次请求批量查询多 `indexerIds`；Jackett 使用 `asyncio.Semaphore(6)` 受控并发检索 + 安全 `ElementTree`（10 MiB 限长且拒绝 `<!DOCTYPE`/`<!ENTITY`）。
+- **系统联动音乐分类**：动态读取宿主 `settings.MUSIC_ENABLE`，系统开启音乐搜索时自动放开 Torznab `3000–3999` 与纯音乐站，关闭时自动屏蔽，保持零多余配置开关。
+- **Vue 3 联邦工作台**：配置弹窗内置连通性测试与策略状态条；详情工作台提供索引器矩阵、安全复制 RSS（走 Bearer `/rss_url` 接口，不在 DOM `<a>` 暴露明文 `apikey`）与实时试搜沙盒。
 
-集成 Jackett 的所有已配置索引器到 MoviePilot。
-
-**核心功能**：
-- ✅ 自动同步 Jackett 索引器
-- ✅ 统一搜索接口（支持 IMDb ID）
-- ✅ 站点分类和促销识别
-- ✅ 智能过滤（仅索引私有和半公开站点）
-- ✅ 定时同步、代理支持
-- ✅ API 接口、远程命令、AI 智能体工具
-
----
-
-### 观影列表同步插件
-
-#### TraktSync
-
-**[查看详细文档 →](plugins.v2/traktsync/README.md)**
-
-同步 Trakt.tv 想看列表到 MoviePilot，自动添加订阅或搜索下载。
-
-**核心功能**：
-- ✅ 自动同步 Trakt Watchlist（电影 + 剧集）
-- ✅ OAuth 2.0 认证与 Token 自动刷新
-- ✅ 智能去重（检查媒体库和订阅列表）
-- ✅ 可选搜索下载或仅添加订阅
-- ✅ 定时任务、远程命令、系统通知
-- ✅ 自动使用系统代理
+### 2. `TraktSync` (`v3.1.0`)
+- **统一媒体身份与平滑迁移**：启动时幂等迁移旧 `history` 的 `tmdbid` 为 V3 `media_source` / `media_id`，支持 `TMDB → IMDb → TVDB → Title+Year` 多源回退识别，并修复 TMDB `404` 链接与自定义列表状态/单季同步缺陷。
+- **单季精准删除**：按 `(media_source, media_id, season)` 精确删除记录与对应季订阅，绝不误删同一剧集的其它季。
+- **可选左侧导航栏入口**：配置弹窗支持开启「显示到左侧导航栏」（默认关闭），启用后将同期中心挂载至左侧订阅菜单。
 
 ---
 
-## 🚀 快速开始
+## 🧭 MoviePilot-Neo-Go 接入指引
 
-### 前置要求
+在 `moviepilot-neo-go` 中，第三方插件进程通过受权 `site:read` 访问宿主站点，不直接向数据库写站。请通过以下两步将 Prowlarr / Jackett 索引器加入 Neo 聚合搜索与订阅 RSS：
 
-- [x] MoviePilot v2.x（使用 `plugins.v2/`）或 MoviePilot v3.x（使用 `plugins.v3/`）
-- [x] Prowlarr v1.0+ 或 Jackett v0.20+（索引器插件）
-- [x] Trakt.tv 账号（TraktSync 插件）
+1. **添加第三方插件源**
+   在 Neo-Go 插件源配置中填入本仓库源索引地址（通过 CI workflow `.github/workflows/plugin-pack.yml` 打包发布）：
+   ```
+   https://raw.githubusercontent.com/mitlearn/MoviePilot-PluginsV2/main/registry.json
+   ```
+2. **导出并启用 `neo.sites.json` 热更新**
+   - 在插件的 **Quiet Workbench** 右上角点击 **「导出 neo.sites.json / RSS」**，下载生成的 `neo.sites.json` 与 SHA-256 校验文件 `manifest.json`。
+   - 将两个文件放入 Neo 配置目录的 `<CONFIG_DIR>/sites/` 下（`BundleRegistry.ReloadHotOverlay` 自动免重启热加载）。
+   - 在 Neo「站点管理」中添加对应虚拟域名（如 `prowlarr_indexer.12` / `jackett_indexer.iptorrents`）即可在主搜索与订阅中原生使用 Torznab 搜索和 RSS。
 
-### 安装方法
+---
 
-#### 方法一：通过插件市场安装（推荐）
+## 🔐 TraktSync 2025–2026 双认证模式
 
-1. MoviePilot → **设置 → 插件 → 插件市场**
-2. 点击右上角齿轮 → 添加仓库：
+| 模式 | 适用场景 | 免费 1-App 配额 | 凭据有效期 | 配置要点 |
+|---|---|---|---|---|
+| **公开账号模式（免 OAuth，推荐）** | 个人资料与列表设为公开的免费 Trakt 账号 | **0 占用** | 永不过期 | 仅需 Trakt 用户名 + Client ID |
+| **OAuth Device Flow** | 私密账号或 Trakt VIP | 占用 1 个活跃应用连接 | Access Token 24h 自动静默续期 | 点击获取 8 位设备码并在 `trakt.tv/activate` 确认 |
+
+> 旧版 `urn:ietf:wg:oauth:2.0:oob` 回调与详情页匿名 `/auth` HTML 端点均已彻底退役。
+
+---
+
+## 🛠 安装方式
+
+### MoviePilot V2 / V3 插件市场（推荐）
+1. 进入 **设置 → 插件 → 插件市场**，点击右上角设置添加仓库：
    ```
    https://github.com/mitlearn/MoviePilot-PluginsV2
    ```
-3. 更新后在列表中找到并安装所需插件
+2. 宿主会自动按版本匹配 `package.v2.json`（`<3.0.0`）或 `package.v3.json`（`>=3.0.0`）。
 
-#### 方法二：手动安装
-
-```bash
-# 克隆仓库
-git clone https://github.com/mitlearn/MoviePilot-PluginsV2.git
-
-# MoviePilot v2.x：复制 v2 插件
-cp -r plugins.v2/prowlarrindexer /path/to/moviepilot/plugins/
-cp -r plugins.v2/jackettindexer /path/to/moviepilot/plugins/
-cp -r plugins.v2/traktsync /path/to/moviepilot/plugins/
-
-# MoviePilot v3.x：复制 v3 插件
-cp -r plugins.v3/prowlarrindexer /path/to/moviepilot/plugins/
-cp -r plugins.v3/jackettindexer /path/to/moviepilot/plugins/
-cp -r plugins.v3/traktsync /path/to/moviepilot/plugins/
-
-# 重启 MoviePilot
-```
+### 各插件详细文档
+- V3：[ProwlarrIndexer](plugins.v3/prowlarrindexer/README.md) · [JackettIndexer](plugins.v3/jackettindexer/README.md) · [TraktSync](plugins.v3/traktsync/README.md)
+- V2：[ProwlarrIndexer](plugins.v2/prowlarrindexer/README.md) · [JackettIndexer](plugins.v2/jackettindexer/README.md) · [TraktSync](plugins.v2/traktsync/README.md)
 
 ---
 
-## 📚 文档
+## 🧪 开发测试与 CI 门禁
 
-### 插件文档
-
-| 插件 | 完整文档 | 快速配置 |
-|------|---------|---------|
-| **Prowlarr 索引器** | [README](plugins.v2/prowlarrindexer/README.md) | 获取 API 密钥 → 填写配置 → 添加站点 |
-| **Jackett 索引器** | [README](plugins.v2/jackettindexer/README.md) | 获取 API 密钥 → 填写配置 → 添加站点 |
-| **TraktSync** | [README](plugins.v2/traktsync/README.md) | 创建应用 → 获取 Token → 填写配置 |
-
-### 配置示例
-
-**Prowlarr/Jackett 插件**：
-1. 在 Prowlarr/Jackett 设置中获取 API 密钥
-2. MoviePilot 插件配置：填写服务器地址和 API 密钥
-3. ⚠️ **重要**：在站点管理中添加索引器（使用插件详情页的 domain）
-4. 测试搜索
-
-**TraktSync 插件**：
-1. 访问 [Trakt OAuth Applications](https://trakt.tv/oauth/applications/new) 创建应用
-2. 获取 Client ID、Client Secret 和 Refresh Token（[详细步骤](plugins.v2/traktsync/README.md#第二步获取-refresh-token)）
-3. MoviePilot 插件配置：填写凭据
-4. 测试同步
-
-> [!TIP]
-> 每个插件的 README 都包含详细的配置步骤、常见问题和故障排除指南。
+仓库已集成完整自动化门禁：
+- **V2 / V3 门禁**（[release.yml](.github/workflows/release.yml)）：
+  - `python .github/scripts/check_plugin_versions.py package.v2.json package.v3.json`
+  - `python .github/scripts/check_federation_css.py`
+  - `pytest tests/v3/`
+- **Neo-Go Go 插件打包门禁**（[plugin-pack.yml](.github/workflows/plugin-pack.yml)）：
+  - 对 `plugins.neo/prowlarrindexer` 与 `plugins.neo/jackettindexer` 执行 `go vet ./...`、`go test -v ./...`、`mp-neo plugin validate --build` 与多架构 `.tar.gz` + `registry.json` 打包。
 
 ---
 
-## 🐛 报告问题
+## 🐛 反馈与致谢
 
-### 提交 Issue
-
-遇到问题或有功能建议？欢迎提交 Issue！
-
-**[🐛 报告 Bug](https://github.com/mitlearn/MoviePilot-PluginsV2/issues/new?template=bug_report.yml)** | **[✨ 功能建议](https://github.com/mitlearn/MoviePilot-PluginsV2/issues/new?template=feature_request.yml)**
-
-### 提交前准备
-
-**1. 查看文档**
-- 先查看对应插件的 README 文档
-- 检查常见问题（FAQ）章节
-- 参考故障排除指南
-
-**插件文档快速链接**：
-- [Prowlarr 索引器](plugins.v2/prowlarrindexer/README.md) - 常见问题和故障排除
-- [Jackett 索引器](plugins.v2/jackettindexer/README.md) - 常见问题和故障排除
-- [TraktSync](plugins.v2/traktsync/README.md) - 常见问题和故障排除
-
-**2. 收集日志**
-
-收集完整的调试日志可以帮助快速定位问题：
-
-| 组件 | 日志收集方法 |
-|------|-------------|
-| **MoviePilot** | 设置 → 系统 → 日志等级 → DEBUG<br>设置 → 系统 → 实时日志 → 搜索关键词 |
-| **Prowlarr** | 设置 → 通用 → 日志 → Debug<br>设置 → 系统 → 日志 → 文件 → 下载 |
-| **Jackett** | 勾选 Enhanced logging<br>View logs |
-
-**3. 使用 Issue 模板**
-
-我们提供了详细的 Issue 模板，填写时请：
-- 选择正确的插件
-- 提供版本信息
-- 描述详细的复现步骤
-- 粘贴完整的日志
-
----
-
-## 📄 许可证
-
-本项目采用 MIT 许可证。
-
----
-
-## 🙏 致谢
-
-- [ProwlarrExtend/JackettExtend](https://github.com/jtcymc/MoviePilot-PluginsV2) - ProwlarrIndexer 与 JackettIndexer 插件的参考实现
-- [doubansync 插件](https://github.com/jxxghp/MoviePilot-Plugins) - TraktSync 插件的参考实现
-- [MoviePilot](https://github.com/jxxghp/MoviePilot) - 优秀的媒体管理工具
-- [Prowlarr](https://github.com/Prowlarr/Prowlarr) - 强大的索引器管理工具
-- [Jackett](https://github.com/Jackett/Jackett) - 经典的索引器代理工具
-- [Trakt.tv](https://trakt.tv) - 优秀的观影追踪平台
-
-**Powered By** [Claude](https://claude.ai) - AI 编程助手
-
----
-
-<div align="center">
-
-**⭐ 如果这个项目对你有帮助，请给一个 Star！**
-
-Made with ❤️ by Claude
-
-</div>
+- 提交问题：**[🐛 报告 Bug](https://github.com/mitlearn/MoviePilot-PluginsV2/issues/new?template=bug_report.yml)** | **[✨ 功能建议](https://github.com/mitlearn/MoviePilot-PluginsV2/issues/new?template=feature_request.yml)**
+- 感谢 [MoviePilot](https://github.com/jxxghp/MoviePilot)、[MoviePilot-Plugins](https://github.com/jxxghp/MoviePilot-Plugins)、[moviepilot-neo-go](https://github.com/4Nest/moviepilot-neo-go)、[Prowlarr](https://github.com/Prowlarr/Prowlarr)、[Jackett](https://github.com/Jackett/Jackett) 与 [Trakt.tv](https://trakt.tv)。

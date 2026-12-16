@@ -1,0 +1,116 @@
+name: Release Plugins
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "package.json"
+      - "package.v2.json"
+      - "package.v3.json"
+      - "plugins/**"
+      - "plugins.v2/**"
+      - "plugins.v3/**"
+      - ".github/workflows/release.yml"
+      - ".github/scripts/**"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Check for V3 frontend plugins
+        id: frontend
+        shell: bash
+        run: |
+          if compgen -G "plugins.v3/*/package.json" > /dev/null; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Node.js
+        if: steps.frontend.outputs.exists == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Build V3 frontend plugins
+        if: steps.frontend.outputs.exists == 'true'
+        shell: bash
+        run: |
+          shopt -s nullglob
+          for pkg in plugins.v3/*/package.json; do
+            plugin_dir="$(dirname "$pkg")"
+            echo "Building frontend plugin in ${plugin_dir}"
+            (
+              cd "$plugin_dir"
+              if [ -f package-lock.json ]; then
+                npm ci
+              else
+                npm install --no-audit --no-fund
+              fi
+              npm run build
+            )
+          done
+
+      - name: Run V3 offline unit tests
+        shell: bash
+        run: |
+          python3 -m pip install --quiet pytest pydantic fastapi apscheduler
+          pytest -q tests/v3
+
+      - name: Check plugin versions
+        shell: bash
+        run: python3 .github/scripts/check_plugin_versions.py
+
+      - name: Check federation CSS
+        shell: bash
+        run: python3 .github/scripts/check_federation_css.py
+
+      - name: Package and publish plugin releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist/plugins
+          root_dir="$(pwd)"
+          for package_file in package.json package.v2.json package.v3.json; do
+            [ -f "$package_file" ] || continue
+            while IFS=$'\t' read -r plugin_id version; do
+              [ -n "$plugin_id" ] || continue
+              plugin_id_lc="${plugin_id,,}"
+              plugin_dir="$(bash .github/scripts/select_plugin_release_dir.sh "$package_file" "$plugin_id_lc")"
+              tag="${plugin_id}_v${version}"
+              if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null || gh release view "$tag" >/dev/null 2>&1; then
+                echo "Skipping unchanged tag ${tag}"
+                continue
+              fi
+              release_notes="$(jq -r --arg plugin_id "$plugin_id" --arg version "v${version}" '.[$plugin_id].history[$version] // empty' "$package_file")"
+              if [ -z "$release_notes" ]; then
+                release_notes="Release ${plugin_id} v${version} (${package_file})"
+              fi
+              zip_path="${root_dir}/dist/plugins/${plugin_id_lc}_v${version}.zip"
+              rm -f "$zip_path"
+              (
+                cd "$(dirname "$plugin_dir")"
+                zip -r "$zip_path" "$(basename "$plugin_dir")" -x "*/__pycache__/*" "*.pyc" "*/node_modules/*"
+              )
+              echo "Publishing ${tag} from ${zip_path}"
+              gh release create "$tag" "$zip_path" --title "$tag" --notes "$release_notes"
+            done < <(jq -r 'to_entries[] | select(.value.release == true) | [.key, .value.version] | @tsv' "$package_file")
+          done

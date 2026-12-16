@@ -1,0 +1,191 @@
+name: Neo Go Plugin Test & Pack
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "plugins.neo/**"
+      - "registry.json"
+      - ".github/workflows/plugin-pack.yml"
+    tags:
+      - "neo-v*"
+      - "v*"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "plugins.neo/**"
+      - "registry.json"
+      - ".github/workflows/plugin-pack.yml"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag used in registry.json download base URL (default: v1.0.0)"
+        required: false
+        default: "v1.0.0"
+        type: string
+      mp_neo_ref:
+        description: "Git ref of 4Nest/moviepilot-neo-go for pluginsdk & mp-neo CLI"
+        required: false
+        default: "main"
+        type: string
+      publish_release:
+        description: "Upload packed tar.gz assets to GitHub Release"
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  test-validate-pack:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.27"
+
+      - name: Clone moviepilot-neo-go and build mp-neo CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          NEO_REF="${{ inputs.mp_neo_ref || 'main' }}"
+          git clone --depth 1 --branch "$NEO_REF" https://github.com/4Nest/moviepilot-neo-go.git /tmp/mp-neo-src
+          (cd /tmp/mp-neo-src && CGO_ENABLED=0 go build -trimpath -o /tmp/mp-neo ./cmd/mp-neo)
+          chmod +x /tmp/mp-neo
+
+      - name: Test, validate, and pack Neo Go plugins
+        shell: bash
+        env:
+          MP_SIGNING_KEY: ${{ secrets.MP_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          PLUGINS=(
+            "plugins.neo/prowlarrindexer"
+            "plugins.neo/jackettindexer"
+          )
+
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+              TAG="${GITHUB_REF#refs/tags/}"
+            else
+              TAG="v1.0.0"
+            fi
+          fi
+          BASE_URL="https://github.com/${GITHUB_REPOSITORY}/releases/download/${TAG}"
+          OUT_DIR="dist/plugins"
+          mkdir -p "$OUT_DIR"
+
+          BACKUP_DIR="$(mktemp -d)"
+          KEY_FILE=""
+          cleanup() {
+            for idx in "${!PLUGINS[@]}"; do
+              p="${PLUGINS[$idx]}"
+              if [ -f "${BACKUP_DIR}/${idx}.go.mod" ]; then
+                cp "${BACKUP_DIR}/${idx}.go.mod" "${p}/go.mod"
+              fi
+              if [ -f "${BACKUP_DIR}/${idx}.go.sum" ]; then
+                cp "${BACKUP_DIR}/${idx}.go.sum" "${p}/go.sum"
+              fi
+              rm -f "${p}/prowlarrindexer" "${p}/jackettindexer"
+            done
+            rm -rf "$BACKUP_DIR"
+            if [ -n "$KEY_FILE" ] && [ -f "$KEY_FILE" ]; then
+              rm -f "$KEY_FILE"
+            fi
+          }
+          trap cleanup EXIT
+
+          for idx in "${!PLUGINS[@]}"; do
+            p="${PLUGINS[$idx]}"
+            echo "=== Processing ${p} ==="
+            cp "${p}/go.mod" "${BACKUP_DIR}/${idx}.go.mod"
+            [ -f "${p}/go.sum" ] && cp "${p}/go.sum" "${BACKUP_DIR}/${idx}.go.sum"
+
+            (
+              cd "$p"
+              go mod edit -replace github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk=/tmp/mp-neo-src/pkg/pluginsdk
+              go mod tidy
+              go vet ./...
+              go test -v ./...
+            )
+
+            /tmp/mp-neo plugin validate --build "$p"
+
+            PACK_ARGS=(
+              plugin pack "$p"
+              --out "$OUT_DIR"
+              --targets "linux/amd64,linux/arm64,linux/arm/v7,darwin/arm64"
+              --base-url "$BASE_URL"
+              --registry "registry.json"
+              --publisher "mitlearn"
+              --registry-name "mitlearn Plugin Registry"
+            )
+            if [ -n "${MP_SIGNING_KEY:-}" ]; then
+              if [ -z "$KEY_FILE" ]; then
+                KEY_FILE="$(mktemp)"
+                printf '%s' "$MP_SIGNING_KEY" > "$KEY_FILE"
+                chmod 600 "$KEY_FILE"
+              fi
+              PACK_ARGS+=(--sign-key "$KEY_FILE")
+            fi
+            /tmp/mp-neo "${PACK_ARGS[@]}"
+          done
+
+      - name: Verify generated registry.json
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json
+          with open("registry.json", "r", encoding="utf-8") as f:
+              data = json.load(f)
+          sv = data.get("schema_version")
+          assert sv == 1, f"bad schema_version: {sv}"
+          ids = sorted(p["id"] for p in data.get("plugins", []))
+          assert ids == ["JackettIndexer", "ProwlarrIndexer"], f"unexpected plugins: {ids}"
+          for p in data["plugins"]:
+              pid = p["id"]
+              arts = p.get("artifacts", {})
+              for target in ("linux/amd64", "linux/arm64", "linux/arm/v7", "darwin/arm64"):
+                  sha = arts.get(target, {}).get("sha256", "")
+                  assert len(sha) == 64, f"missing sha256 for {pid} {target}"
+          print("Verified registry.json:", ids)
+          PY
+
+      - name: Upload packed plugin artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: neo-plugin-pack-artifacts
+          path: |
+            dist/plugins/*.tar.gz
+            registry.json
+            registry.json.sig
+          if-no-files-found: warn
+
+      - name: Publish release assets on tag or dispatch
+        if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')) || inputs.publish_release == true }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          fi
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" dist/plugins/*.tar.gz registry.json --clobber
+          else
+            gh release create "$TAG" dist/plugins/*.tar.gz registry.json --title "$TAG" --notes "MoviePilot Neo Go Indexer Plugins ($TAG)"
+          fi
+          if [ -f registry.json.sig ]; then
+            gh release upload "$TAG" registry.json.sig --clobber
+          fi
