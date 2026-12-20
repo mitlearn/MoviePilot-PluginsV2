@@ -2,7 +2,7 @@
   "schema_version": 1,
   "name": "mitlearn Plugin Registry",
   "description": "MoviePilot-Neo-Go Go 生态插件源（ProwlarrIndexer / JackettIndexer / CloudflareSpeedTest）",
-  "updated_at": "2026-12-20T00:00:00Z",
+  "updated_at": "2026-12-20T14:53:54Z",
   "plugins": [
     {
       "id": "CloudflareSpeedTest",
@@ -26,22 +26,27 @@
         "notify:send",
         "ui:esm"
       ],
+      "requires": {},
       "artifacts": {
+        "darwin/arm64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/CloudflareSpeedTest-1.0.0-darwin-arm64.tar.gz",
+          "sha256": "004ba1b7f89cd31911a086a11a31b14e51c4e925adee69106f0cc5c068591c78",
+          "size": 3551769
+        },
         "linux/amd64": {
           "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/CloudflareSpeedTest-1.0.0-linux-amd64.tar.gz",
-          "sha256": ""
-        },
-        "linux/arm64": {
-          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/CloudflareSpeedTest-1.0.0-linux-arm64.tar.gz",
-          "sha256": ""
+          "sha256": "6fc8520ea294884327ce504de54122603c8acf8ed0a987a7ab1fd916dfc4b6df",
+          "size": 3808177
         },
         "linux/arm/v7": {
           "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/CloudflareSpeedTest-1.0.0-linux-armv7.tar.gz",
-          "sha256": ""
+          "sha256": "3f1ee4541311aa2763dc284d44ce4057c17cc64c05e24a87f155569d3413dc54",
+          "size": 3668694
         },
-        "darwin/arm64": {
-          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/CloudflareSpeedTest-1.0.0-darwin-arm64.tar.gz",
-          "sha256": ""
+        "linux/arm64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/CloudflareSpeedTest-1.0.0-linux-arm64.tar.gz",
+          "sha256": "35a04553ed34e8af24b3fad966cca662fcdfec5cfd3fef2ea9a3b3d6bcb5b863",
+          "size": 3445348
         }
       }
     },
@@ -67,22 +72,27 @@
         "metadata:read",
         "ui:esm"
       ],
+      "requires": {},
       "artifacts": {
+        "darwin/arm64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/JackettIndexer-1.0.0-darwin-arm64.tar.gz",
+          "sha256": "ddbd533d7a70f4cb13552fb4ef69534d2a0fe74a06cc62bc9c79dd921dd29ff6",
+          "size": 3427258
+        },
         "linux/amd64": {
           "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/JackettIndexer-1.0.0-linux-amd64.tar.gz",
-          "sha256": ""
-        },
-        "linux/arm64": {
-          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/JackettIndexer-1.0.0-linux-arm64.tar.gz",
-          "sha256": ""
+          "sha256": "673e0acf0cd2c7f753620c60ac76e2dc68e4a101cfa4a4236c195c965462e762",
+          "size": 3657128
         },
         "linux/arm/v7": {
           "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/JackettIndexer-1.0.0-linux-armv7.tar.gz",
-          "sha256": ""
+          "sha256": "172adafddfbd2576a64c232d130444f637cdc078bd107d2d302b683850b47d09",
+          "size": 3526742
         },
-        "darwin/arm64": {
-          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/JackettIndexer-1.0.0-darwin-arm64.tar.gz",
-          "sha256": ""
+        "linux/arm64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/JackettIndexer-1.0.0-linux-arm64.tar.gz",
+          "sha256": "5dad4f970a8c4982a6b6715553e4a5e3fd11ac352eb159b0138cc6932f53945c",
+          "size": 3310531
         }
       }
     },
@@ -108,22 +118,27 @@
         "metadata:read",
         "ui:esm"
       ],
+      "requires": {},
       "artifacts": {
+        "darwin/arm64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/ProwlarrIndexer-1.0.0-darwin-arm64.tar.gz",
+          "sha256": "4f086837c35d3b1ca5dc15f912b06ea98e53e827f55d879e8defec0295f9789a",
+          "size": 3334375
+        },
         "linux/amd64": {
           "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/ProwlarrIndexer-1.0.0-linux-amd64.tar.gz",
-          "sha256": ""
-        },
-        "linux/arm64": {
-          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/ProwlarrIndexer-1.0.0-linux-arm64.tar.gz",
-          "sha256": ""
+          "sha256": "bd2b632eb59e0b6e994014a74942e77487e17b0b17ec0721e5c70ce25edf284d",
+          "size": 3563893
         },
         "linux/arm/v7": {
           "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/ProwlarrIndexer-1.0.0-linux-armv7.tar.gz",
-          "sha256": ""
+          "sha256": "cf6522f307dd1b4ddbbe58f7db41e0bbf3d8d47facdc3e6d4de5cae57a93a7c9",
+          "size": 3434725
         },
-        "darwin/arm64": {
-          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/ProwlarrIndexer-1.0.0-darwin-arm64.tar.gz",
-          "sha256": ""
+        "linux/arm64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/ProwlarrIndexer-1.0.0-linux-arm64.tar.gz",
+          "sha256": "e18a4b0615785bbecc8dbd00e77d4d83d7de6d8c0644ac6a30588101d7860941",
+          "size": 3218038
         }
       }
     }
