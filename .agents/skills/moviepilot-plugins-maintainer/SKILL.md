@@ -45,7 +45,7 @@ Enforce these architectural boundaries, workflows, and verification gates whenev
 - Implement `/ping` in both `plugin.go` and `manifest.yaml` `http_proxy.routes` for `conformance.Run`.
 - Integrate indexers into Neo search/RSS via [exporter.go](../../../plugins.neo/prowlarrindexer/exporter.go): read `host.ListSites` (`site:read`) and export `HotOverlayConfig` `neo.sites.json` (`rss_search_url`) + SHA-256 `HotManifest` `manifest.json`.
 - For `CloudflareSpeedTest` (`plugins.neo/cloudflarespeedtest/`): follow Neo system proxy & GitHub Key automatically with zero per-plugin proxy/CFST config overrides (`host.NetFetch(UseProxy: true)` + optional system `GITHUB_TOKEN`/`GITHUB_KEY` with anonymous `401`/`403` fallback & zero mirror leakage for GitHub Releases API; system env `GITHUB_PROXY`/`PROXY_HOST` for SHA-256-verified archive downloads), strip all proxy & GitHub token env vars when running `cfst` so speedtests measure direct routes, and bind selected Neo `site:read` sites into the isolated `# >>> MoviePilot-Neo CloudflareSpeedTest` managed hosts block (with Docker `EXDEV`/`EBUSY` in-place write fallback and read-only copy/Docker `extra_hosts` guidance).
-- Hybrid UI (`ui.mode: hybrid`, Quiet Workbench palette) must ship pre-built Shadow DOM `ui/dist/index.mjs` + `ui/dist/style.css` + sandbox `ui/index.html` (`mp-plugin-bridge`).
+- Hybrid UI (`ui.mode: hybrid`, Quiet Workbench palette) must ship pre-built Shadow DOM `ui/dist/index.mjs` + `ui/dist/style.css` + sandbox `ui/panel.html` (`iframe_entry: ui/panel.html`, `mp-plugin-bridge`; NEVER use `ui/index.html`, which triggers Go `http.ServeFile` 301 `./` -> `ServeAsset` `info.IsDir()` 404).
 
 ## 3. Maintenance & Release Workflows
 

@@ -50,6 +50,12 @@ func TestManifestValidation(t *testing.T) {
 	if m.UI.Mode != pluginsdk.RenderModeHybrid {
 		t.Fatalf("expected hybrid UI mode, got %s", m.UI.Mode)
 	}
+	if m.UI.IframeEntry != "ui/panel.html" || strings.HasSuffix(strings.ToLower(m.UI.IframeEntry), "/index.html") {
+		t.Fatalf("expected non-index.html iframe_entry (ui/panel.html) to avoid http.ServeFile 301 redirect, got %q", m.UI.IframeEntry)
+	}
+	if st, err := os.Stat(m.UI.IframeEntry); err != nil || st.IsDir() {
+		t.Fatalf("iframe_entry file missing or directory: %q (%v)", m.UI.IframeEntry, err)
+	}
 }
 
 func TestSanitizeTextAndProxyMasking(t *testing.T) {

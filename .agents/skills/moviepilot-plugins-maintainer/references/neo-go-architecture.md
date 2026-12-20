@@ -12,7 +12,7 @@ Applies to [plugins.neo/prowlarrindexer](../../../plugins.neo/prowlarrindexer/ma
 - **Declared permissions** (`manifest.yaml`):
   - Indexers (`ProwlarrIndexer` / `JackettIndexer`): `kv:read`, `kv:write`, `config:read`, `config:write`, `site:read`, `media:recognize`, `metadata:read`, `ui:esm`.
   - `CloudflareSpeedTest`: `kv:read`, `kv:write`, `config:read`, `config:write`, `site:read`, `metadata:read`, `notify:send`, `ui:esm`.
-- **No `sidebar_nav`, no `iframe_entry` in YAML**: Matches UI spec (`UISpec` structs in Neo-Go `pkg/pluginsdk/manifest.go` accept `mode`, `esm_entry`, `esm_css`, `mount_protocol`). Keep `ui/index.html` alongside `ui/dist/index.mjs` without declaring unknown YAML keys.
+- **No `sidebar_nav`; explicit `iframe_entry: ui/panel.html` (NEVER `ui/index.html`)**: `UISpec` in Neo-Go `pkg/pluginsdk/manifest.go` supports `mode`, `esm_entry`, `esm_css`, `iframe_entry`, and `mount_protocol`. Always name the community sandbox iframe HTML `ui/panel.html` and declare `iframe_entry: ui/panel.html` in `manifest.yaml` — because Neo-Go `Manager.ServeAsset` uses Go stdlib `http.ServeFile`, any URL ending in `/index.html` triggers a hardcoded `301` redirect to `./` (directory `ui/`), which `ServeAsset` then rejects with `404 not found` (`info.IsDir()`).
 
 ## 2. Network & Hot-Overlay (`neo.sites.json`) Bridge
 
@@ -44,5 +44,5 @@ All three Neo-Go plugins satisfy:
 - **Theme tokens** (`DESIGN.md`): Matte charcoal `#121418` canvas, `#181A20` surface, `#14161B` borderless recessed wells, `#6C5AE0` / `#A78BFA` Iris Violet accents, `#34D399` online dot, monospace logs & `tabular-nums`.
 - **Dual UI deliverables**:
   - Vite + Vue 3 SFC source (`ui/package.json`, `ui/vite.config.ts`, `ui/src/App.vue`, `bridge.ts`, `main-shadow.ts`, `main-iframe.ts`). Keep `:disabled="bridge.mode === 'shadow'"` on `<Teleport>` modals.
-  - Zero-dependency Shadow DOM ESM `ui/dist/index.mjs` (`export function mount(container, ctx)`) + `ui/dist/style.css` + self-contained Community sandbox `ui/index.html` (`mp-plugin-bridge` `postMessage` + `ResizeObserver`), escaping all dynamic HTML with `escHtml()`.
+  - Zero-dependency Shadow DOM ESM `ui/dist/index.mjs` (`export function mount(container, ctx)`) + `ui/dist/style.css` + self-contained Community sandbox `ui/panel.html` (`iframe_entry: ui/panel.html`, `mp-plugin-bridge` `postMessage` + `ResizeObserver`), escaping all dynamic HTML with `escHtml()`.
 - **CI `plugin-pack.yml`** (aligned with official `4Nest/moviepilot-neo-go-plugins` `ci.yml` + `publish-plugins.yml`): Checkouts `4Nest/moviepilot-neo-go` into `_core`, runs `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=1 go test -race -count=1 ./...` on every push/PR; on `workflow_dispatch` or tag push, creates `_core/web/dist/index.html` + `assets/ci-placeholder.js`, builds `/tmp/mp-neo`, runs `/tmp/mp-neo plugin pack [flags] <dir>` (no extra `validate --build` or custom Python assertions), uploads Release assets, and syncs generated `registry.json` (with 64-char `sha256` digests) back to `main` (`[skip ci]`).

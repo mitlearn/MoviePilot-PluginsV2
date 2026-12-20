@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => {
         outDir: 'dist-iframe',
         emptyOutDir: true,
         rollupOptions: {
-          input: resolve(__dirname, 'index.html'),
+          input: resolve(__dirname, 'panel.html'),
         },
       },
     }

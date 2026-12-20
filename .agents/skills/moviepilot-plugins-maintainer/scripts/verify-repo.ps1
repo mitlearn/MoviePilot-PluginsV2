@@ -313,7 +313,7 @@ if (Test-Path (Join-Path $root 'plugins.neo\traktsync')) {
 }
 foreach ($neoDir in @('prowlarrindexer', 'jackettindexer')) {
     $nRoot = Join-Path $root "plugins.neo\$neoDir"
-    $req = @('manifest.yaml', 'go.mod', 'go.sum', 'main.go', 'plugin.go', 'client.go', 'exporter.go', 'plugin_test.go', 'icon.png', 'ui/dist/index.mjs', 'ui/dist/style.css', 'ui/index.html', 'ui/package.json', 'ui/src/App.vue')
+    $req = @('manifest.yaml', 'go.mod', 'go.sum', 'main.go', 'plugin.go', 'client.go', 'exporter.go', 'plugin_test.go', 'icon.png', 'ui/dist/index.mjs', 'ui/dist/style.css', 'ui/panel.html', 'ui/package.json', 'ui/src/App.vue')
     $missing = $req | Where-Object { -not (Test-Path (Join-Path $nRoot $_)) }
     if ($missing) {
         Add-Fail "plugins.neo/$neoDir missing: $($missing -join ', ')"
@@ -321,8 +321,11 @@ foreach ($neoDir in @('prowlarrindexer', 'jackettindexer')) {
         Add-Pass "plugins.neo/$neoDir has all required Go, manifest & hybrid UI files"
     }
     $mRaw = Get-Content -Raw -Encoding UTF8 (Join-Path $nRoot 'manifest.yaml')
-    if ($mRaw -match 'sidebar_nav' -or $mRaw -match 'iframe_entry') {
-        Add-Fail "plugins.neo/$neoDir manifest.yaml contains disallowed sidebar_nav or iframe_entry"
+    if ($mRaw -match 'sidebar_nav') {
+        Add-Fail "plugins.neo/$neoDir manifest.yaml contains disallowed sidebar_nav"
+    }
+    if ($mRaw -notmatch 'iframe_entry:\s*ui/panel\.html' -or $mRaw -match 'iframe_entry:\s*.*index\.html') {
+        Add-Fail "plugins.neo/$neoDir manifest.yaml must declare iframe_entry: ui/panel.html (never index.html)"
     }
     if ($mRaw -notmatch 'prefix:\s*/ping') {
         Add-Fail "plugins.neo/$neoDir manifest.yaml missing /ping proxy route"
@@ -335,6 +338,65 @@ foreach ($neoDir in @('prowlarrindexer', 'jackettindexer')) {
     if ($mjsRaw -notmatch 'export function mount') {
         Add-Fail "plugins.neo/$neoDir ui/dist/index.mjs missing export function mount"
     }
+}
+
+# 6b. Neo-Go CloudflareSpeedTest checks
+$cfRoot = Join-Path $root 'plugins.neo\cloudflarespeedtest'
+$cfReq = @('manifest.yaml', 'go.mod', 'go.sum', 'main.go', 'plugin.go', 'handlers.go', 'proxy.go', 'cfst.go', 'hosts.go', 'plugin_test.go', 'icon.png', 'README.md', 'ui/dist/index.mjs', 'ui/dist/style.css', 'ui/panel.html', 'ui/package.json', 'ui/src/App.vue')
+$cfMissing = $cfReq | Where-Object { -not (Test-Path (Join-Path $cfRoot $_)) }
+if ($cfMissing) {
+    Add-Fail "plugins.neo/cloudflarespeedtest missing: $($cfMissing -join ', ')"
+} else {
+    Add-Pass 'plugins.neo/cloudflarespeedtest has all required Go, manifest, test & hybrid UI files'
+}
+if (Test-Path (Join-Path $cfRoot 'manifest.yaml')) {
+    $cfMan = Get-Content -Raw -Encoding UTF8 (Join-Path $cfRoot 'manifest.yaml')
+    if ($cfMan -match 'sidebar_nav') {
+        Add-Fail 'plugins.neo/cloudflarespeedtest manifest.yaml contains disallowed sidebar_nav'
+    }
+    if ($cfMan -notmatch 'iframe_entry:\s*ui/panel\.html' -or $cfMan -match 'iframe_entry:\s*.*index\.html') {
+        Add-Fail 'plugins.neo/cloudflarespeedtest manifest.yaml must declare iframe_entry: ui/panel.html (never index.html)'
+    }
+    if ($cfMan -notmatch 'prefix:\s*/ping' -or $cfMan -notmatch 'site:read' -or $cfMan -notmatch 'metadata:read' -or $cfMan -notmatch 'notify:send') {
+        Add-Fail 'plugins.neo/cloudflarespeedtest manifest.yaml missing /ping route or required permissions (site:read, metadata:read, notify:send)'
+    } else {
+        Add-Pass 'plugins.neo/cloudflarespeedtest manifest.yaml routes and permissions valid'
+    }
+}
+if ((Test-Path (Join-Path $cfRoot 'proxy.go')) -and (Test-Path (Join-Path $cfRoot 'cfst.go')) -and (Test-Path (Join-Path $cfRoot 'hosts.go'))) {
+    $cfProxy = Get-Content -Raw -Encoding UTF8 (Join-Path $cfRoot 'proxy.go')
+    $cfRunner = Get-Content -Raw -Encoding UTF8 (Join-Path $cfRoot 'cfst.go')
+    $cfHosts = Get-Content -Raw -Encoding UTF8 (Join-Path $cfRoot 'hosts.go')
+    if ($cfProxy -notmatch 'GITHUB_PROXY' -or $cfProxy -notmatch 'PROXY_HOST' -or $cfProxy -notmatch 'NetFetch' -or $cfProxy -notmatch 'SanitizeText') {
+        Add-Fail 'plugins.neo/cloudflarespeedtest proxy.go missing Neo proxy inheritance or sanitization'
+    } elseif ($cfRunner -notmatch 'SanitizedCommandEnv' -or $cfRunner -notmatch 'sha256') {
+        Add-Fail 'plugins.neo/cloudflarespeedtest cfst.go missing proxy-stripped env or sha256 verification'
+    } elseif ($cfHosts -notmatch 'MoviePilot-Neo CloudflareSpeedTest START' -or $cfHosts -notmatch 'docker_extra_hosts') {
+        Add-Fail 'plugins.neo/cloudflarespeedtest hosts.go missing managed marker block or docker_extra_hosts'
+    } else {
+        Add-Pass 'plugins.neo/cloudflarespeedtest proxy inheritance, cfst isolation & managed hosts checks passed'
+    }
+}
+if ((Test-Path (Join-Path $cfRoot 'ui\dist\index.mjs')) -and (Test-Path (Join-Path $cfRoot 'ui\panel.html'))) {
+    $cfMjs = Get-Content -Raw -Encoding UTF8 (Join-Path $cfRoot 'ui\dist\index.mjs')
+    $cfHtml = Get-Content -Raw -Encoding UTF8 (Join-Path $cfRoot 'ui\panel.html')
+    if ($cfMjs -notmatch 'export function mount' -or $cfHtml -notmatch 'mp-plugin-bridge') {
+        Add-Fail 'plugins.neo/cloudflarespeedtest hybrid UI missing mount export or mp-plugin-bridge'
+    } else {
+        Add-Pass 'plugins.neo/cloudflarespeedtest hybrid UI Shadow DOM ESM & iframe bridge verified'
+    }
+}
+$regIds = @($reg.plugins | ForEach-Object { $_.id }) | Sort-Object
+if (($regIds -join ',') -ne 'CloudflareSpeedTest,JackettIndexer,ProwlarrIndexer') {
+    Add-Fail "registry.json plugins unexpected: $($regIds -join ',')"
+} else {
+    Add-Pass 'registry.json lists CloudflareSpeedTest, JackettIndexer, ProwlarrIndexer'
+}
+$packYml = Get-Content -Raw -Encoding UTF8 (Join-Path $root '.github\workflows\plugin-pack.yml')
+if ($packYml -notmatch 'plugins\.neo/cloudflarespeedtest' -or $packYml -notmatch 'web/dist/index\.html' -or $packYml -notmatch 'Sync generated registry\.json back to main' -or $packYml -match 'plugin validate') {
+    Add-Fail '.github/workflows/plugin-pack.yml failed alignment checks (cloudflarespeedtest, web/dist placeholder, registry sync, no extra plugin validate)'
+} else {
+    Add-Pass '.github/workflows/plugin-pack.yml aligned with official moviepilot-neo-go-plugins workflow'
 }
 
 # 7. GitHub CI assets & release rules

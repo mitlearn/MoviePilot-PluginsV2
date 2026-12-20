@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -29,6 +30,12 @@ func TestJackettManifestValidation(t *testing.T) {
 	}
 	if len(m.MCPTools) != 2 || len(m.WorkflowActions) != 2 || len(m.Exports) != 3 {
 		t.Fatalf("unexpected extensions: mcp=%d wf=%d exports=%d", len(m.MCPTools), len(m.WorkflowActions), len(m.Exports))
+	}
+	if m.UI.IframeEntry != "ui/panel.html" || strings.HasSuffix(strings.ToLower(m.UI.IframeEntry), "/index.html") {
+		t.Fatalf("expected non-index.html iframe_entry (ui/panel.html) to avoid http.ServeFile 301 redirect, got %q", m.UI.IframeEntry)
+	}
+	if st, err := os.Stat(m.UI.IframeEntry); err != nil || st.IsDir() {
+		t.Fatalf("iframe_entry file missing or directory: %q (%v)", m.UI.IframeEntry, err)
 	}
 }
 

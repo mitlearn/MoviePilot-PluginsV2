@@ -11,6 +11,7 @@
         margin: 0;
         padding: 0;
         background: transparent;
+        color-scheme: dark;
       }
     </style>
   </head>
@@ -51,6 +52,7 @@
         if (msg.type === 'theme' && (msg.theme === 'light' || msg.theme === 'dark')) {
           currentTheme = msg.theme
           document.documentElement.setAttribute('data-theme', currentTheme)
+          document.documentElement.style.colorScheme = currentTheme
           listeners.forEach(fn => fn(currentTheme))
           return
         }
