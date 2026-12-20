@@ -32,6 +32,7 @@ var (
 	reGitHubToken     = regexp.MustCompile(`\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})\b`)
 	reUserInfoURL     = regexp.MustCompile(`(?i)((?:https?|socks5h?)://)([^:@\s/]+):([^@\s/]+)@`)
 	reUserOnlyURL     = regexp.MustCompile(`(?i)((?:https?|socks5h?)://)([^:@\s/]+)@`)
+	reBareUserInfo    = regexp.MustCompile(`(^|[\s"'=])([^:@\s/"']+):([^@\s/"']+)@([A-Za-z0-9._\-\[\]:]+)`)
 )
 
 // SanitizeText scrubs URL proxy credentials (http/https/socks5/socks5h), tokens, and explicit secret literals.
@@ -45,6 +46,7 @@ func SanitizeText(raw string, secrets ...string) string {
 	out = reGitHubToken.ReplaceAllString(out, "***")
 	out = reUserInfoURL.ReplaceAllString(out, "${1}***:***@")
 	out = reUserOnlyURL.ReplaceAllString(out, "${1}***@")
+	out = reBareUserInfo.ReplaceAllString(out, "${1}***:***@${4}")
 	for _, sec := range secrets {
 		s := strings.TrimSpace(sec)
 		if len(s) < 4 {

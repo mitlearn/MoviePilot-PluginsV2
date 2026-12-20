@@ -158,10 +158,15 @@ func TestGitHubTokenAuthFallbackAndZeroMirrorLeak(t *testing.T) {
 	const testToken = "ghp_ExampleSecretToken1234567890abcdef"
 	t.Setenv("GITHUB_TOKEN", testToken)
 	t.Setenv("GITHUB_PROXY", "")
+	t.Setenv("MP_GITHUB_PROXY", "")
 	t.Setenv("PROXY_HOST", "")
+	t.Setenv("MP_PROXY_HOST", "")
 	t.Setenv("HTTPS_PROXY", "")
+	t.Setenv("https_proxy", "")
 	t.Setenv("HTTP_PROXY", "")
+	t.Setenv("http_proxy", "")
 	t.Setenv("ALL_PROXY", "")
+	t.Setenv("all_proxy", "")
 
 	// 1. ResolveProxy exposes only boolean flag, never raw token; SanitizeText scrubs token patterns.
 	rp := ResolveProxy(context.Background(), nil)

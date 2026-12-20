@@ -24,7 +24,8 @@ const (
 var (
 	reSensitiveQuery  = regexp.MustCompile(`(?i)([?&](?:apikey|api_key|x-api-key|passkey|authkey|token|secret)=)([^&\s"']+)`)
 	reSensitiveKeyVal = regexp.MustCompile(`(?i)(['"]?(?:apikey|api_key|x-api-key)['"]?\s*[:=]\s*['"]?)([^'"\s,;}\]]+)`)
-	reUserInfoURL     = regexp.MustCompile(`(https?://)([^:@\s/]+):([^@\s/]+)@`)
+	reUserInfoURL     = regexp.MustCompile(`(?i)((?:https?|socks5h?)://)([^:@\s/]+):([^@\s/]+)@`)
+	reBareUserInfo    = regexp.MustCompile(`(^|[\s"'=])([^:@\s/"']+):([^@\s/"']+)@([A-Za-z0-9._\-\[\]:]+)`)
 	reIMDBID          = regexp.MustCompile(`^tt\d{7,}$`)
 )
 
@@ -36,6 +37,7 @@ func SanitizeURL(raw string, secrets ...string) string {
 	out := reSensitiveQuery.ReplaceAllString(raw, "${1}***")
 	out = reSensitiveKeyVal.ReplaceAllString(out, "${1}***")
 	out = reUserInfoURL.ReplaceAllString(out, "${1}***:***@")
+	out = reBareUserInfo.ReplaceAllString(out, "${1}***:***@${4}")
 	for _, sec := range secrets {
 		s := strings.TrimSpace(sec)
 		if len(s) < 4 {
