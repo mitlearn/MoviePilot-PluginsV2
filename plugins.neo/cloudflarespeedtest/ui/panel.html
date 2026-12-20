@@ -17,12 +17,16 @@
   </head>
   <body>
     <div id="app"></div>
-    <script type="module">
+    <script>
+      ;(() => {
       const CHANNEL = 'mp-plugin-bridge'
       const VERSION = 1
       const PLUGIN_ID = 'CloudflareSpeedTest'
       const PLUGIN_TITLE = 'Cloudflare IP优选'
       const POLL_INTERVAL_MS = 2000
+      const BRIDGE_TIMEOUT_MS = 30000
+      const CSS_TOKEN_NAME_RE = /^--[a-z0-9-]+$/
+      const CSS_TOKEN_FORBIDDEN_RE = /[\u0000-\u001f\u007f;{}<>\\]|(?:url|expression)\s*\(|@import|javascript\s*:/i
       const MARKER_START = '# >>> MoviePilot-Neo CloudflareSpeedTest START >>>'
       const MARKER_END = '# <<< MoviePilot-Neo CloudflareSpeedTest END <<<'
 
@@ -30,6 +34,28 @@
       let currentTheme = 'dark'
       const listeners = new Set()
       const pending = new Map()
+
+      function postToHost(msg) {
+        try {
+          window.parent.postMessage(msg, '*')
+        } catch {
+          // ignore
+        }
+      }
+
+      function applyHostTokens(tokens) {
+        if (!tokens || typeof tokens !== 'object') return
+        const docStyle = document.documentElement?.style
+        if (!docStyle) return
+        for (const key of Object.keys(tokens)) {
+          if (!CSS_TOKEN_NAME_RE.test(key)) continue
+          const raw = tokens[key]
+          if (typeof raw !== 'string') continue
+          const val = raw.trim()
+          if (!val || val.length > 1024 || CSS_TOKEN_FORBIDDEN_RE.test(val)) continue
+          docStyle.setProperty(key, val)
+        }
+      }
 
       function makeBridgeError(message, status, payload) {
         const err = new Error(message)
@@ -41,8 +67,22 @@
       function callHost(method, payload = {}) {
         return new Promise((resolve, reject) => {
           const id = `if-${Date.now()}-${seq++}`
-          pending.set(id, { resolve, reject })
-          window.parent.postMessage({ channel: CHANNEL, version: VERSION, type: 'request', id, method, payload }, '*')
+          const timer = window.setTimeout(() => {
+            if (!pending.has(id)) return
+            pending.delete(id)
+            reject(new Error('宿主桥请求超时'))
+          }, BRIDGE_TIMEOUT_MS)
+          pending.set(id, {
+            resolve: v => {
+              window.clearTimeout(timer)
+              resolve(v)
+            },
+            reject: e => {
+              window.clearTimeout(timer)
+              reject(e)
+            },
+          })
+          postToHost({ channel: CHANNEL, version: VERSION, type: 'request', id, method, payload })
         })
       }
 
@@ -53,6 +93,7 @@
           currentTheme = msg.theme
           document.documentElement.setAttribute('data-theme', currentTheme)
           document.documentElement.style.colorScheme = currentTheme
+          applyHostTokens(msg.tokens)
           listeners.forEach(fn => fn(currentTheme))
           return
         }
@@ -64,7 +105,8 @@
         }
       })
 
-      window.parent.postMessage({ channel: CHANNEL, version: VERSION, type: 'ready' }, '*')
+      postToHost({ channel: CHANNEL, version: VERSION, type: 'ready' })
+      postToHost({ channel: CHANNEL, version: VERSION, type: 'resize', height: 420 })
 
       const cleanSub = p => (String(p || '').startsWith('/') ? p : `/${p}`)
       const bridge = {
@@ -234,10 +276,21 @@
       }
 
       const container = document.getElementById('app')
-      const ac = new AbortController()
-      const { signal } = ac
+      if (!container) return
       let pollTimer = null
       let wasTaskRunning = false
+
+      function showBootError(err) {
+        const msg = err instanceof Error ? err.message : String(err || '未知渲染错误')
+        container.innerHTML = `<div class="neo-wb" data-mode="iframe" data-theme="${escHtml(currentTheme)}"><div class="neo-inline-note" data-tone="err">面板初始化异常：${escHtml(msg)}</div></div>`
+        postToHost({ channel: CHANNEL, version: VERSION, type: 'resize', height: 240 })
+      }
+      window.addEventListener('error', ev => {
+        if (!container.querySelector('.neo-wb')) showBootError(ev.error || ev.message)
+      })
+      window.addEventListener('unhandledrejection', ev => {
+        if (!container.querySelector('.neo-wb')) showBootError(ev.reason)
+      })
 
       const state = {
         theme: bridge.getTheme(),
@@ -321,7 +374,7 @@
       }
 
       container.innerHTML = `
-        <div class="neo-wb" data-theme="${escHtml(state.theme)}">
+        <div class="neo-wb" data-mode="iframe" data-theme="${escHtml(state.theme)}">
           <header class="neo-topbar">
             <div class="neo-title-wrap">
               <div class="neo-title-row">
@@ -745,8 +798,8 @@
       }
 
       const reportHeight = () => {
-        const height = Math.max(360, Math.ceil(root.scrollHeight + 16))
-        window.parent.postMessage({ channel: CHANNEL, version: VERSION, type: 'resize', height }, '*')
+        const height = Math.max(360, Math.ceil((root?.scrollHeight || document.body?.scrollHeight || 360) + 16))
+        postToHost({ channel: CHANNEL, version: VERSION, type: 'resize', height })
       }
 
       function isTaskRunning() {
@@ -1441,6 +1494,7 @@
             </div>
           `
           reportHeight()
+          modalHostEl.querySelector('.neo-modal')?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
           return
         }
         if (state.confirmModal === 'restore') {
@@ -1461,6 +1515,7 @@
             </div>
           `
           reportHeight()
+          modalHostEl.querySelector('.neo-modal')?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
           return
         }
         if (state.fallbackModal) {
@@ -1489,6 +1544,7 @@
             </div>
           `
           reportHeight()
+          modalHostEl.querySelector('.neo-modal')?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
           return
         }
         modalHostEl.innerHTML = ''
@@ -1874,7 +1930,7 @@
       }
 
       for (const btn of tabBtns) {
-        btn.addEventListener('click', () => switchTab(btn.dataset.tab || 'overview'), { signal })
+        btn.addEventListener('click', () => switchTab(btn.dataset.tab || 'overview'))
       }
       for (const btn of familyBtns) {
         btn.addEventListener(
@@ -1883,19 +1939,18 @@
             state.candidateFamily = btn.dataset.family === 'ipv6' ? 'ipv6' : 'ipv4'
             renderOverview()
           },
-          { signal },
         )
       }
 
-      historyDetailsEl.addEventListener('toggle', reportHeight, { signal })
-      extraDetailsEl.addEventListener('toggle', reportHeight, { signal })
+      historyDetailsEl.addEventListener('toggle', reportHeight)
+      extraDetailsEl.addEventListener('toggle', reportHeight)
 
-      btnRunTop.addEventListener('click', () => void runSpeedtest(state.form.auto_update_hosts), { signal })
-      btnBinTop.addEventListener('click', () => void updateBinary(), { signal })
-      btnCfgTop.addEventListener('click', () => switchTab('config'), { signal })
-      btnReplayTop.addEventListener('click', () => void applyHosts({}), { signal })
-      btnRefreshStatus.addEventListener('click', () => void loadStatus(), { signal })
-      btnRefreshLog.addEventListener('click', () => void loadStatus(), { signal })
+      btnRunTop.addEventListener('click', () => void runSpeedtest(state.form.auto_update_hosts))
+      btnBinTop.addEventListener('click', () => void updateBinary())
+      btnCfgTop.addEventListener('click', () => switchTab('config'))
+      btnReplayTop.addEventListener('click', () => void applyHosts({}))
+      btnRefreshStatus.addEventListener('click', () => void loadStatus())
+      btnRefreshLog.addEventListener('click', () => void loadStatus())
 
       topBannersEl.addEventListener(
         'click',
@@ -1911,7 +1966,6 @@
             reportHeight()
           }
         },
-        { signal },
       )
 
       candidatesWellEl.addEventListener(
@@ -1923,7 +1977,6 @@
           const fam = btn.getAttribute('data-apply-family') || 'ipv4'
           if (ip) void applyHosts(fam === 'ipv6' ? { ipv6: ip } : { ipv4: ip })
         },
-        { signal },
       )
 
       hostsDiagEl.addEventListener(
@@ -1932,7 +1985,6 @@
           const btn = ev.target instanceof Element ? ev.target.closest('[data-diag-act="fallback"]') : null
           if (btn) openHostsFallbackModal('Hosts 只读环境 · 手动配置指引', state.statusData.hosts?.error || '')
         },
-        { signal },
       )
 
       sitesNoticesEl.addEventListener(
@@ -1941,18 +1993,16 @@
           const btn = ev.target instanceof Element ? ev.target.closest('[data-notice-act="retry-sites"]') : null
           if (btn) void loadSites(true)
         },
-        { signal },
       )
 
-      btnProbeSites.addEventListener('click', () => void probeSites(), { signal })
-      btnRefreshSites.addEventListener('click', () => void loadSites(true), { signal })
+      btnProbeSites.addEventListener('click', () => void probeSites())
+      btnRefreshSites.addEventListener('click', () => void loadSites(true))
       siteSearchEl.addEventListener(
         'input',
         () => {
           state.siteSearch = siteSearchEl.value
           renderSitesAndHosts()
         },
-        { signal },
       )
       siteFilterEl.addEventListener(
         'change',
@@ -1960,7 +2010,6 @@
           state.siteFilter = siteFilterEl.value
           renderSitesAndHosts()
         },
-        { signal },
       )
       btnSelAll.addEventListener(
         'click',
@@ -1969,7 +2018,6 @@
           state.sitesDirty = true
           renderSitesAndHosts()
         },
-        { signal },
       )
       btnSelEnabled.addEventListener(
         'click',
@@ -1978,7 +2026,6 @@
           state.sitesDirty = true
           renderSitesAndHosts()
         },
-        { signal },
       )
       btnSelCF.addEventListener(
         'click',
@@ -1987,7 +2034,6 @@
           state.sitesDirty = true
           renderSitesAndHosts()
         },
-        { signal },
       )
       btnSelClear.addEventListener(
         'click',
@@ -1996,7 +2042,6 @@
           state.sitesDirty = true
           renderSitesAndHosts()
         },
-        { signal },
       )
 
       sitesWellEl.addEventListener(
@@ -2012,7 +2057,6 @@
           state.sitesDirty = true
           renderSitesAndHosts()
         },
-        { signal },
       )
 
       extraTextareaEl.addEventListener(
@@ -2022,28 +2066,25 @@
           state.sitesDirty = true
           renderSitesAndHosts()
         },
-        { signal },
       )
 
-      btnCopyHosts.addEventListener('click', () => void copyOrFallback('托管 Hosts 片段', computeLiveHostsPreview()), { signal })
-      btnDockerHosts.addEventListener('click', () => openHostsFallbackModal('Hosts 片段与 Docker extra_hosts', ''), { signal })
-      btnRunUpdateHosts.addEventListener('click', () => void runSpeedtest(true, true), { signal })
+      btnCopyHosts.addEventListener('click', () => void copyOrFallback('托管 Hosts 片段', computeLiveHostsPreview()))
+      btnDockerHosts.addEventListener('click', () => openHostsFallbackModal('Hosts 片段与 Docker extra_hosts', ''))
+      btnRunUpdateHosts.addEventListener('click', () => void runSpeedtest(true, true))
       btnReplayHosts.addEventListener(
         'click',
         () => {
           if (state.sitesDirty) void saveBindings(true)
           else void applyHosts({})
         },
-        { signal },
       )
-      btnSaveBindings.addEventListener('click', () => void saveBindings(false), { signal })
+      btnSaveBindings.addEventListener('click', () => void saveBindings(false))
       btnRestoreHosts.addEventListener(
         'click',
         () => {
           state.confirmModal = 'restore'
           renderModals()
         },
-        { signal },
       )
       btnClearHosts.addEventListener(
         'click',
@@ -2051,30 +2092,29 @@
           state.confirmModal = 'clear'
           renderModals()
         },
-        { signal },
       )
 
-      cfgEnabledEl.addEventListener('change', () => { state.form.enabled = cfgEnabledEl.checked }, { signal })
-      cfgAutoHostsEl.addEventListener('change', () => { state.form.auto_update_hosts = cfgAutoHostsEl.checked }, { signal })
-      cfgCronEl.addEventListener('input', () => { state.form.cron = cfgCronEl.value }, { signal })
-      cfgNotifyEl.addEventListener('change', () => { state.form.notify = cfgNotifyEl.checked }, { signal })
-      cfgIpModeEl.addEventListener('change', () => { state.form.ip_mode = cfgIpModeEl.value }, { signal })
-      cfgTestUrlEl.addEventListener('input', () => { state.form.test_url = cfgTestUrlEl.value }, { signal })
-      cfgThreadsEl.addEventListener('input', () => { state.form.test_threads = Number(cfgThreadsEl.value) }, { signal })
-      cfgPingTimesEl.addEventListener('input', () => { state.form.ping_times = Number(cfgPingTimesEl.value) }, { signal })
-      cfgPortEl.addEventListener('input', () => { state.form.test_port = Number(cfgPortEl.value) }, { signal })
-      cfgMaxLatEl.addEventListener('input', () => { state.form.max_latency_ms = Number(cfgMaxLatEl.value) }, { signal })
-      cfgMaxLossEl.addEventListener('input', () => { state.form.max_loss_rate = Number(cfgMaxLossEl.value) }, { signal })
-      cfgMinSpeedEl.addEventListener('input', () => { state.form.min_speed_mbs = Number(cfgMinSpeedEl.value) }, { signal })
-      cfgDlCountEl.addEventListener('input', () => { state.form.download_count = Number(cfgDlCountEl.value) }, { signal })
-      cfgDlTimeEl.addEventListener('input', () => { state.form.download_time = Number(cfgDlTimeEl.value) }, { signal })
-      cfgTimeoutEl.addEventListener('input', () => { state.form.timeout_seconds = Number(cfgTimeoutEl.value) }, { signal })
-      cfgDisableDlEl.addEventListener('change', () => { state.form.disable_download = cfgDisableDlEl.checked }, { signal })
-      cfgHttpingEl.addEventListener('change', () => { state.form.httping = cfgHttpingEl.checked }, { signal })
-      cfgAllipEl.addEventListener('change', () => { state.form.all_ip = cfgAllipEl.checked }, { signal })
-      cfgColoEl.addEventListener('input', () => { state.form.cf_colo = cfgColoEl.value }, { signal })
-      cfgExtraArgsEl.addEventListener('input', () => { state.form.additional_args = cfgExtraArgsEl.value }, { signal })
-      cfgHostsPathEl.addEventListener('input', () => { state.form.hosts_path = cfgHostsPathEl.value }, { signal })
+      cfgEnabledEl.addEventListener('change', () => { state.form.enabled = cfgEnabledEl.checked })
+      cfgAutoHostsEl.addEventListener('change', () => { state.form.auto_update_hosts = cfgAutoHostsEl.checked })
+      cfgCronEl.addEventListener('input', () => { state.form.cron = cfgCronEl.value })
+      cfgNotifyEl.addEventListener('change', () => { state.form.notify = cfgNotifyEl.checked })
+      cfgIpModeEl.addEventListener('change', () => { state.form.ip_mode = cfgIpModeEl.value })
+      cfgTestUrlEl.addEventListener('input', () => { state.form.test_url = cfgTestUrlEl.value })
+      cfgThreadsEl.addEventListener('input', () => { state.form.test_threads = Number(cfgThreadsEl.value) })
+      cfgPingTimesEl.addEventListener('input', () => { state.form.ping_times = Number(cfgPingTimesEl.value) })
+      cfgPortEl.addEventListener('input', () => { state.form.test_port = Number(cfgPortEl.value) })
+      cfgMaxLatEl.addEventListener('input', () => { state.form.max_latency_ms = Number(cfgMaxLatEl.value) })
+      cfgMaxLossEl.addEventListener('input', () => { state.form.max_loss_rate = Number(cfgMaxLossEl.value) })
+      cfgMinSpeedEl.addEventListener('input', () => { state.form.min_speed_mbs = Number(cfgMinSpeedEl.value) })
+      cfgDlCountEl.addEventListener('input', () => { state.form.download_count = Number(cfgDlCountEl.value) })
+      cfgDlTimeEl.addEventListener('input', () => { state.form.download_time = Number(cfgDlTimeEl.value) })
+      cfgTimeoutEl.addEventListener('input', () => { state.form.timeout_seconds = Number(cfgTimeoutEl.value) })
+      cfgDisableDlEl.addEventListener('change', () => { state.form.disable_download = cfgDisableDlEl.checked })
+      cfgHttpingEl.addEventListener('change', () => { state.form.httping = cfgHttpingEl.checked })
+      cfgAllipEl.addEventListener('change', () => { state.form.all_ip = cfgAllipEl.checked })
+      cfgColoEl.addEventListener('input', () => { state.form.cf_colo = cfgColoEl.value })
+      cfgExtraArgsEl.addEventListener('input', () => { state.form.additional_args = cfgExtraArgsEl.value })
+      cfgHostsPathEl.addEventListener('input', () => { state.form.hosts_path = cfgHostsPathEl.value })
 
       btnResetParams.addEventListener(
         'click',
@@ -2101,10 +2141,9 @@
           syncFormInputsFromState()
           renderConfigDynamic()
         },
-        { signal },
       )
-      btnSaveCfg.addEventListener('click', () => void saveConfig(false), { signal })
-      btnSaveRun.addEventListener('click', () => void saveConfig(true), { signal })
+      btnSaveCfg.addEventListener('click', () => void saveConfig(false))
+      btnSaveRun.addEventListener('click', () => void saveConfig(true))
 
       modalHostEl.addEventListener(
         'click',
@@ -2134,7 +2173,6 @@
             bridge.toast(ok ? 'success' : 'info', ok ? '已复制 Docker extra_hosts' : '当前沙箱受限，请在代码框中手动全选复制')
           }
         },
-        { signal },
       )
 
       bridge.onThemeChange(next => {
@@ -2142,22 +2180,31 @@
         root.setAttribute('data-theme', state.theme)
       })
 
-      const ro = new ResizeObserver(reportHeight)
-      ro.observe(root)
+      let ro = null
+      if (typeof ResizeObserver !== 'undefined') {
+        ro = new ResizeObserver(reportHeight)
+        ro.observe(root)
+      }
+      window.addEventListener('resize', reportHeight)
+      window.addEventListener('load', reportHeight)
 
       window.addEventListener(
         'beforeunload',
         () => {
           stopPolling()
-          ro.disconnect()
-          ac.abort()
+          if (ro) ro.disconnect()
         },
         { once: true },
       )
 
-      renderAllDynamic()
-      reportHeight()
-      void Promise.all([loadStatus(), loadSites(), loadConfig()])
+      try {
+        renderAllDynamic()
+        reportHeight()
+        void Promise.all([loadStatus(), loadSites(), loadConfig()])
+      } catch (err) {
+        showBootError(err)
+      }
+      })()
     </script>
   </body>
 </html>

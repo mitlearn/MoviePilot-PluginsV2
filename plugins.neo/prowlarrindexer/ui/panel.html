@@ -17,7 +17,8 @@
   </head>
   <body>
     <div id="app"></div>
-    <script type="module">
+    <script>
+      ;(() => {
       const CHANNEL = 'mp-plugin-bridge'
       const VERSION = 1
       const PLUGIN_ID = 'ProwlarrIndexer'
@@ -25,17 +26,56 @@
       const HOST_PLACEHOLDER = 'http://192.168.1.10:9696'
       const API_KEY_HELP = '在 Prowlarr Settings → General → Security 查看'
       const EXCHANGE_NAME = 'Prowlarr'
+      const BRIDGE_TIMEOUT_MS = 30000
+      const CSS_TOKEN_NAME_RE = /^--[a-z0-9-]+$/
+      const CSS_TOKEN_FORBIDDEN_RE = /[\u0000-\u001f\u007f;{}<>\\]|(?:url|expression)\s*\(|@import|javascript\s*:/i
 
       let seq = 1
       let currentTheme = 'dark'
       const listeners = new Set()
       const pending = new Map()
 
+      function postToHost(msg) {
+        try {
+          window.parent.postMessage(msg, '*')
+        } catch {
+          // ignore
+        }
+      }
+
+      function applyHostTokens(tokens) {
+        if (!tokens || typeof tokens !== 'object') return
+        const docStyle = document.documentElement?.style
+        if (!docStyle) return
+        for (const key of Object.keys(tokens)) {
+          if (!CSS_TOKEN_NAME_RE.test(key)) continue
+          const raw = tokens[key]
+          if (typeof raw !== 'string') continue
+          const val = raw.trim()
+          if (!val || val.length > 1024 || CSS_TOKEN_FORBIDDEN_RE.test(val)) continue
+          docStyle.setProperty(key, val)
+        }
+      }
+
       function callHost(method, payload = {}) {
         return new Promise((resolve, reject) => {
           const id = `if-${Date.now()}-${seq++}`
-          pending.set(id, { resolve, reject })
-          window.parent.postMessage({ channel: CHANNEL, version: VERSION, type: 'request', id, method, payload }, '*')
+          const timer = window.setTimeout(() => {
+            if (!pending.has(id)) return
+            pending.delete(id)
+            reject(new Error('宿主桥请求超时'))
+          }, BRIDGE_TIMEOUT_MS)
+          pending.set(id, {
+            resolve: v => {
+              window.clearTimeout(timer)
+              resolve(v)
+            },
+            reject: e => {
+              window.clearTimeout(timer)
+              reject(e)
+            },
+          })
+          postToHost({ channel: CHANNEL, version: VERSION, type: 'request', id, method, payload })
         })
       }
 
@@ -46,6 +86,7 @@
           currentTheme = msg.theme
           document.documentElement.setAttribute('data-theme', currentTheme)
           document.documentElement.style.colorScheme = currentTheme
+          applyHostTokens(msg.tokens)
           listeners.forEach(fn => fn(currentTheme))
           return
         }
@@ -57,7 +98,8 @@
         }
       })
 
-      window.parent.postMessage({ channel: CHANNEL, version: VERSION, type: 'ready' }, '*')
+      postToHost({ channel: CHANNEL, version: VERSION, type: 'ready' })
+      postToHost({ channel: CHANNEL, version: VERSION, type: 'resize', height: 420 })
 
       const cleanSub = p => (String(p || '').startsWith('/') ? p : `/${p}`)
       const bridge = {
@@ -146,17 +188,42 @@
         }
       }
 
-      function downloadTextFile(filename, content) {
-        const blob = new Blob([content], { type: 'application/json;charset=utf-8' })
-        const url = URL.createObjectURL(blob)
-        const a = document.createElement('a')
-        a.href = url
-        a.download = filename
-        a.click()
-        URL.revokeObjectURL(url)
+      async function downloadTextFile(filename, content) {
+        // Community sandbox iframe does not grant allow-downloads; copy as safe fallback and notify clearly.
+        const copied = await copyText(content)
+        try {
+          const blob = new Blob([content], { type: 'application/json;charset=utf-8' })
+          const url = URL.createObjectURL(blob)
+          const a = document.createElement('a')
+          a.href = url
+          a.download = filename
+          a.click()
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+        } catch {
+          // blocked by sandbox
+        }
+        bridge.toast(
+          copied ? 'info' : 'warning',
+          copied
+            ? `沙箱模式已自动复制 ${filename} 内容到剪贴板（若未弹出下载请直接粘贴保存）`
+            : `沙箱模式不支持直接下载 ${filename}，请在下方代码框全选复制`,
+        )
       }
 
       const container = document.getElementById('app')
+      if (!container) return
+
+      function showBootError(err) {
+        const msg = err instanceof Error ? err.message : String(err || '未知渲染错误')
+        container.innerHTML = `<div class="neo-wb" data-mode="iframe" data-theme="${escHtml(currentTheme)}"><div class="neo-inline-note" data-tone="err">面板初始化异常：${escHtml(msg)}</div></div>`
+        postToHost({ channel: CHANNEL, version: VERSION, type: 'resize', height: 240 })
+      }
+      window.addEventListener('error', ev => {
+        if (!container.querySelector('.neo-wb')) showBootError(ev.error || ev.message)
+      })
+      window.addEventListener('unhandledrejection', ev => {
+        if (!container.querySelector('.neo-wb')) showBootError(ev.reason)
+      })
       const state = {
         theme: bridge.getTheme(),
         activeTab: 'bridge',
@@ -213,7 +280,7 @@
       }
 
       container.innerHTML = `
-        <div class="neo-wb" data-theme="${escHtml(state.theme)}">
+        <div class="neo-wb" data-mode="iframe" data-theme="${escHtml(state.theme)}">
           <header class="neo-topbar">
             <div class="neo-title-wrap">
               <div class="neo-title-row">
@@ -409,8 +476,8 @@
       }
 
       const reportHeight = () => {
-        const height = Math.max(360, Math.ceil(root.scrollHeight + 16))
-        window.parent.postMessage({ channel: CHANNEL, version: VERSION, type: 'resize', height }, '*')
+        const height = Math.max(360, Math.ceil((root?.scrollHeight || document.body?.scrollHeight || 360) + 16))
+        postToHost({ channel: CHANNEL, version: VERSION, type: 'resize', height })
       }
 
       function filteredIndexers() {
@@ -729,6 +796,8 @@
               </div>
             </div>
           `
+          reportHeight()
+          modalHostEl.querySelector('.neo-modal')?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
           return
         }
 
@@ -745,10 +814,13 @@
               </div>
             </div>
           `
+          reportHeight()
+          modalHostEl.querySelector('.neo-modal')?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
           return
         }
 
         modalHostEl.innerHTML = ''
+        reportHeight()
       }
 
       function renderAllDynamic() {
@@ -1030,12 +1102,12 @@
           const ok = await copyText(state.exportData.neo_sites_json)
           bridge.toast(ok ? 'success' : 'info', ok ? '已复制 neo.sites.json' : '当前沙箱受限，请在下方代码框中手动全选复制')
         } else if (act === 'dl-sites') {
-          downloadTextFile('neo.sites.json', state.exportData.neo_sites_json)
+          void downloadTextFile('neo.sites.json', state.exportData.neo_sites_json)
         } else if (act === 'copy-manifest') {
           const ok = await copyText(state.exportData.manifest_json)
           bridge.toast(ok ? 'success' : 'info', ok ? '已复制 manifest.json' : '当前沙箱受限，请在下方代码框中手动全选复制')
         } else if (act === 'dl-manifest') {
-          downloadTextFile('manifest.json', state.exportData.manifest_json)
+          void downloadTextFile('manifest.json', state.exportData.manifest_json)
         }
       })
 
@@ -1044,12 +1116,22 @@
         root.setAttribute('data-theme', state.theme)
       })
 
-      const ro = new ResizeObserver(reportHeight)
-      ro.observe(root)
+      let ro = null
+      if (typeof ResizeObserver !== 'undefined') {
+        ro = new ResizeObserver(reportHeight)
+        ro.observe(root)
+      }
+      window.addEventListener('resize', reportHeight)
+      window.addEventListener('load', reportHeight)
 
-      renderAllDynamic()
-      reportHeight()
-      void Promise.all([loadStatus(), loadConfig()])
+      try {
+        renderAllDynamic()
+        reportHeight()
+        void Promise.all([loadStatus(), loadConfig()])
+      } catch (err) {
+        showBootError(err)
+      }
+      })()
     </script>
   </body>
 </html>

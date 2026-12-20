@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
@@ -1074,16 +1075,11 @@ func extractWorkflowParams(req *pluginsdk.ActionRequest) map[string]any {
 }
 
 func mustMarshalJSON(v any) []byte {
-	// Lightweight inline serialization for workflow -> handler delegation without extra imports.
-	var parts []string
-	if m, ok := v.(map[string]any); ok {
-		for k, val := range m {
-			if sp, ok := val.(*string); ok && sp != nil {
-				parts = append(parts, fmt.Sprintf("%q:%q", k, *sp))
-			}
-		}
+	b, err := json.Marshal(v)
+	if err != nil {
+		return []byte("{}")
 	}
-	return []byte("{" + strings.Join(parts, ",") + "}")
+	return b
 }
 
 func writeActionResponse(w http.ResponseWriter, resp *pluginsdk.ActionResponse) {

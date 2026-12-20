@@ -97,6 +97,7 @@
   font-family: var(--neo-mono);
 }
 
+/* Top Bar */
 .neo-topbar {
   background: var(--neo-surface);
   border: 1px solid var(--neo-border);
@@ -186,6 +187,7 @@
   gap: 8px;
 }
 
+/* Buttons */
 .neo-btn {
   display: inline-flex;
   align-items: center;
@@ -248,6 +250,7 @@
   background: rgba(108, 90, 224, 0.22);
 }
 
+/* KPI Grid */
 .neo-kpi-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -291,6 +294,7 @@
   text-overflow: ellipsis;
 }
 
+/* Segmented Tabs */
 .neo-tab-groove {
   display: inline-flex;
   align-items: center;
@@ -342,6 +346,7 @@
   color: var(--neo-accent-text);
 }
 
+/* 60/40 Bridge Layout */
 .neo-split {
   display: grid;
   grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
@@ -382,6 +387,7 @@
   color: var(--neo-ink-muted);
 }
 
+/* Filters & Inputs */
 .neo-filter-row {
   display: flex;
   flex-wrap: wrap;
@@ -420,6 +426,7 @@
   min-width: 0;
 }
 
+/* Recessed Well List (No-Nested-Boxes: borderless well rows) */
 .neo-well {
   background: var(--neo-well);
   border-radius: 10px;
@@ -515,6 +522,7 @@
   color: var(--neo-info);
 }
 
+/* Ring-Buffer Live Log Stream */
 .neo-log-well {
   background: var(--neo-well);
   border-radius: 10px;
@@ -548,6 +556,7 @@
   color: var(--neo-ink-muted);
 }
 
+/* Trial Search & NeoLex v2 */
 .neo-hit-row {
   background: var(--neo-well);
   border-radius: 10px;
@@ -598,6 +607,7 @@ a.neo-hit-title:hover {
   color: var(--neo-ink-2);
 }
 
+/* Config Form */
 .neo-form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -704,6 +714,7 @@ a.neo-hit-title:hover {
   color: var(--neo-ink-muted);
 }
 
+/* Modal in portalRoot */
 .neo-modal-mask {
   position: fixed;
   inset: 0;
@@ -713,6 +724,12 @@ a.neo-hit-title:hover {
   justify-content: center;
   padding: 16px;
   z-index: 60;
+}
+
+.neo-wb[data-mode="iframe"] .neo-modal-mask {
+  align-items: flex-start;
+  padding-top: 20px;
+  overflow-y: auto;
 }
 
 .neo-modal {
@@ -768,6 +785,17 @@ a.neo-hit-title:hover {
 }
 
 @media (max-width: 640px) {
+  .neo-wb {
+    padding: 12px;
+    gap: 12px;
+  }
+  .neo-topbar,
+  .neo-surface {
+    padding: 12px;
+  }
+  .neo-tab-groove {
+    width: 100%;
+  }
   .neo-kpi-grid,
   .neo-form-grid {
     grid-template-columns: 1fr;
