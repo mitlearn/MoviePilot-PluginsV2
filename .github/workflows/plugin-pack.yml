@@ -82,12 +82,19 @@ jobs:
           CORE_SDK="${PWD}/_core/pkg/pluginsdk"
           BACKUP_DIR="$(mktemp -d)"
           cleanup() {
+            local exit_code=$?
+            set +e
             for idx in "${!PLUGINS[@]}"; do
               p="${PLUGINS[$idx]}"
-              [ -f "${BACKUP_DIR}/${idx}.go.mod" ] && cp "${BACKUP_DIR}/${idx}.go.mod" "${p}/go.mod"
-              [ -f "${BACKUP_DIR}/${idx}.go.sum" ] && cp "${BACKUP_DIR}/${idx}.go.sum" "${p}/go.sum"
+              if [ -f "${BACKUP_DIR}/${idx}.go.mod" ]; then
+                cp "${BACKUP_DIR}/${idx}.go.mod" "${p}/go.mod"
+              fi
+              if [ -f "${BACKUP_DIR}/${idx}.go.sum" ]; then
+                cp "${BACKUP_DIR}/${idx}.go.sum" "${p}/go.sum"
+              fi
             done
             rm -rf "$BACKUP_DIR"
+            exit "$exit_code"
           }
           trap cleanup EXIT
 
@@ -95,7 +102,9 @@ jobs:
             p="${PLUGINS[$idx]}"
             echo "=== Testing ${p} ==="
             cp "${p}/go.mod" "${BACKUP_DIR}/${idx}.go.mod"
-            [ -f "${p}/go.sum" ] && cp "${p}/go.sum" "${BACKUP_DIR}/${idx}.go.sum"
+            if [ -f "${p}/go.sum" ]; then
+              cp "${p}/go.sum" "${BACKUP_DIR}/${idx}.go.sum"
+            fi
             (
               cd "$p"
               go mod edit -replace "github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk=${CORE_SDK}"
@@ -145,13 +154,22 @@ jobs:
           BACKUP_DIR="$(mktemp -d)"
           KEY_FILE=""
           cleanup() {
+            local exit_code=$?
+            set +e
             for idx in "${!PLUGINS[@]}"; do
               p="${PLUGINS[$idx]}"
-              [ -f "${BACKUP_DIR}/${idx}.go.mod" ] && cp "${BACKUP_DIR}/${idx}.go.mod" "${p}/go.mod"
-              [ -f "${BACKUP_DIR}/${idx}.go.sum" ] && cp "${BACKUP_DIR}/${idx}.go.sum" "${p}/go.sum"
+              if [ -f "${BACKUP_DIR}/${idx}.go.mod" ]; then
+                cp "${BACKUP_DIR}/${idx}.go.mod" "${p}/go.mod"
+              fi
+              if [ -f "${BACKUP_DIR}/${idx}.go.sum" ]; then
+                cp "${BACKUP_DIR}/${idx}.go.sum" "${p}/go.sum"
+              fi
             done
             rm -rf "$BACKUP_DIR"
-            [ -n "$KEY_FILE" ] && [ -f "$KEY_FILE" ] && rm -f "$KEY_FILE"
+            if [ -n "$KEY_FILE" ] && [ -f "$KEY_FILE" ]; then
+              rm -f "$KEY_FILE"
+            fi
+            exit "$exit_code"
           }
           trap cleanup EXIT
 
@@ -165,7 +183,9 @@ jobs:
             p="${PLUGINS[$idx]}"
             echo "=== Packing ${p} ==="
             cp "${p}/go.mod" "${BACKUP_DIR}/${idx}.go.mod"
-            [ -f "${p}/go.sum" ] && cp "${p}/go.sum" "${BACKUP_DIR}/${idx}.go.sum"
+            if [ -f "${p}/go.sum" ]; then
+              cp "${p}/go.sum" "${BACKUP_DIR}/${idx}.go.sum"
+            fi
             (
               cd "$p"
               go mod edit -replace "github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk=${CORE_SDK}"
@@ -197,7 +217,11 @@ jobs:
           set -euo pipefail
           TAG="${{ inputs.release_tag }}"
           if [ -z "$TAG" ]; then
-            TAG="${GITHUB_REF#refs/tags/}"
+            if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+              TAG="${GITHUB_REF#refs/tags/}"
+            else
+              TAG="v1.0.0"
+            fi
           fi
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             gh release upload "$TAG" /tmp/neo-plugins-dist/*.tar.gz registry.json --repo "${{ github.repository }}" --clobber
@@ -218,13 +242,19 @@ jobs:
           set -euo pipefail
           TAG="${{ inputs.release_tag }}"
           if [ -z "$TAG" ]; then
-            TAG="${GITHUB_REF#refs/tags/}"
+            if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then
+              TAG="${GITHUB_REF#refs/tags/}"
+            else
+              TAG="v1.0.0"
+            fi
           fi
 
           rm -rf _core
           TMP_REG="$(mktemp -d)"
           cp registry.json "${TMP_REG}/registry.json"
-          [ -f registry.json.sig ] && cp registry.json.sig "${TMP_REG}/registry.json.sig"
+          if [ -f registry.json.sig ]; then
+            cp registry.json.sig "${TMP_REG}/registry.json.sig"
+          fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -232,11 +262,15 @@ jobs:
           git checkout -f -B main origin/main
 
           cp "${TMP_REG}/registry.json" registry.json
-          [ -f "${TMP_REG}/registry.json.sig" ] && cp "${TMP_REG}/registry.json.sig" registry.json.sig
+          if [ -f "${TMP_REG}/registry.json.sig" ]; then
+            cp "${TMP_REG}/registry.json.sig" registry.json.sig
+          fi
           rm -rf "$TMP_REG"
 
           git add registry.json
-          [ -f registry.json.sig ] && git add registry.json.sig
+          if [ -f registry.json.sig ]; then
+            git add registry.json.sig
+          fi
 
           if ! git diff --cached --quiet; then
             git commit -m "chore(neo): sync registry.json sha256 for ${TAG} [skip ci]"
