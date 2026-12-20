@@ -100,7 +100,7 @@
   - `python .github/scripts/check_federation_css.py`
   - `pytest tests/v3/`
 - **Neo-Go Go 插件打包门禁**（[plugin-pack.yml](.github/workflows/plugin-pack.yml)）：
-  - 对 `plugins.neo/prowlarrindexer`、`plugins.neo/jackettindexer` 与 `plugins.neo/cloudflarespeedtest` 执行 `go vet ./...`、`go test -v ./...`、`mp-neo plugin validate --build` 与多架构 `.tar.gz` + `registry.json` 打包。
+  - 对 `plugins.neo/prowlarrindexer`、`plugins.neo/jackettindexer` 与 `plugins.neo/cloudflarespeedtest` 执行 `go vet ./...`、`go test -race -count=1 ./...`，发布时按官方 `4Nest/moviepilot-neo-go-plugins` 流程调用 `mp-neo plugin pack` 打包多架构 `.tar.gz` 并更新 `registry.json`。
 
 ---
 

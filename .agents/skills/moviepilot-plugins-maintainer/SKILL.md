@@ -14,11 +14,15 @@ Enforce these architectural boundaries, workflows, and verification gates whenev
 
 ## 1. Repository Generations & Hard Scope Boundaries
 
-| Generation | Directory & Index | Target Core | Included Plugins | Scope Rule |
-|---|---|---|---|---|
-| **V2 Legacy** | `plugins.v2/`<br>`package.v2.json` | `<3.0.0` | `ProwlarrIndexer`, `JackettIndexer`, `TraktSync` | Security/bug-fix maintenance only; Python 3.9 typing (`Optional[...]`); never commit `__pycache__/*.pyc`. |
-| **V3 Modern** | `plugins.v3/`<br>`package.v3.json` | `>=3.0.0` | `ProwlarrIndexer`, `JackettIndexer`, `TraktSync` | Pure `app.sdk.*` imports + Vue 3 Module Federation; `release: true`; V3 major >= `V2 major + 1` (unified `3.x`). |
-| **Neo-Go** | `plugins.neo/`<br>`registry.json` | `Neo-Go >= v1.0.0` | `ProwlarrIndexer`, `JackettIndexer`, `CloudflareSpeedTest` | Standalone Go 1.27 (`api_version: 1`); **do NOT add `TraktSync`** unless explicitly requested. |
+| Generation | Directory & Index | Target Core | Official Plugin Reference | Included Plugins | Scope Rule |
+|---|---|---|---|---|---|
+| **V2 Legacy** | `plugins.v2/`<br>`package.v2.json` | `<3.0.0` | `https://github.com/jxxghp/MoviePilot-Plugins` | `ProwlarrIndexer`, `JackettIndexer`, `TraktSync` | Security/bug-fix maintenance only; Python 3.9 typing (`Optional[...]`); never commit `__pycache__/*.pyc`. |
+| **V3 Modern** | `plugins.v3/`<br>`package.v3.json` | `>=3.0.0` | `https://github.com/jxxghp/MoviePilot-Plugins` | `ProwlarrIndexer`, `JackettIndexer`, `TraktSync` | Pure `app.sdk.*` imports + Vue 3 Module Federation; `release: true`; V3 major >= `V2 major + 1` (unified `3.x`). |
+| **Neo-Go** | `plugins.neo/`<br>`registry.json` | `Neo-Go >= v1.0.0` | `https://github.com/4Nest/moviepilot-neo-go-plugins` | `ProwlarrIndexer`, `JackettIndexer`, `CloudflareSpeedTest` | Standalone Go 1.27 (`api_version: 1`); **do NOT add `TraktSync`** unless explicitly requested. |
+
+- **Strict Upstream Reference Isolation**:
+  - Align `plugins.v2/`, `plugins.v3/`, `package.v*.json`, `.github/scripts/*`, and `.github/workflows/release.yml` strictly against **`https://github.com/jxxghp/MoviePilot-Plugins`** (and core `https://github.com/jxxghp/MoviePilot`).
+  - Align `plugins.neo/`, `registry.json`, and `.github/workflows/plugin-pack.yml` strictly against **`https://github.com/4Nest/moviepilot-neo-go-plugins`** (and core SDK/CLI `https://github.com/4Nest/moviepilot-neo-go`). Never copy `jxxghp/MoviePilot-Plugins` patterns into `plugins.neo/`, and do not add extra CI steps absent from `4Nest/moviepilot-neo-go-plugins` (`ci.yml` / `publish-plugins.yml`) unless explicitly requested.
 
 ## 2. Non-Negotiable Invariants
 
@@ -40,7 +44,7 @@ Enforce these architectural boundaries, workflows, and verification gates whenev
 - Connect directly to LAN Prowlarr/Jackett servers via Go `net/http` (do not route LAN calls through `/host/v1/net/fetch`, which blocks private IPs).
 - Implement `/ping` in both `plugin.go` and `manifest.yaml` `http_proxy.routes` for `conformance.Run`.
 - Integrate indexers into Neo search/RSS via [exporter.go](../../../plugins.neo/prowlarrindexer/exporter.go): read `host.ListSites` (`site:read`) and export `HotOverlayConfig` `neo.sites.json` (`rss_search_url`) + SHA-256 `HotManifest` `manifest.json`.
-- For `CloudflareSpeedTest` (`plugins.neo/cloudflarespeedtest/`): obey Neo `github_proxy` & `proxy_host` (`host.NetFetch(UseProxy: true)` for GitHub Releases API + env/override `GITHUB_PROXY`/`PROXY_HOST` for SHA-256-verified archive downloads), strip all proxy env vars when running `cfst` so speedtests measure direct routes, and bind selected Neo `site:read` sites into the isolated `# >>> MoviePilot-Neo CloudflareSpeedTest` managed hosts block (with Docker `EXDEV`/`EBUSY` in-place write fallback and read-only copy/Docker `extra_hosts` guidance).
+- For `CloudflareSpeedTest` (`plugins.neo/cloudflarespeedtest/`): follow Neo system proxy & GitHub Key automatically with zero per-plugin proxy/CFST config overrides (`host.NetFetch(UseProxy: true)` + optional system `GITHUB_TOKEN`/`GITHUB_KEY` with anonymous `401`/`403` fallback & zero mirror leakage for GitHub Releases API; system env `GITHUB_PROXY`/`PROXY_HOST` for SHA-256-verified archive downloads), strip all proxy & GitHub token env vars when running `cfst` so speedtests measure direct routes, and bind selected Neo `site:read` sites into the isolated `# >>> MoviePilot-Neo CloudflareSpeedTest` managed hosts block (with Docker `EXDEV`/`EBUSY` in-place write fallback and read-only copy/Docker `extra_hosts` guidance).
 - Hybrid UI (`ui.mode: hybrid`, Quiet Workbench palette) must ship pre-built Shadow DOM `ui/dist/index.mjs` + `ui/dist/style.css` + sandbox `ui/index.html` (`mp-plugin-bridge`).
 
 ## 3. Maintenance & Release Workflows
@@ -59,4 +63,4 @@ Enforce these architectural boundaries, workflows, and verification gates whenev
    - `python .github/scripts/check_plugin_versions.py package.v2.json package.v3.json`
    - `python .github/scripts/check_federation_css.py`
    - `pytest -q tests/v3`
-   - Inside each `plugins.neo/<name>`: `go vet ./...` and `go test -v ./...`
+   - Inside each `plugins.neo/<name>`: `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=1 go test -race -count=1 ./...`

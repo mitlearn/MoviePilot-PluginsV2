@@ -2,6 +2,9 @@
 
 Applies to [plugins.neo/prowlarrindexer](../../../plugins.neo/prowlarrindexer/manifest.yaml), [plugins.neo/jackettindexer](../../../plugins.neo/jackettindexer/manifest.yaml), [plugins.neo/cloudflarespeedtest](../../../plugins.neo/cloudflarespeedtest/manifest.yaml), [registry.json](../../../registry.json), and [plugin-pack.yml](../../../.github/workflows/plugin-pack.yml).
 
+- **Official Plugin Reference**: `https://github.com/4Nest/moviepilot-neo-go-plugins` (canonical reference for Go plugin layout, Hybrid UI packaging, `ci.yml`, and `publish-plugins.yml`).
+- **Core SDK & CLI Reference**: `https://github.com/4Nest/moviepilot-neo-go` (`pkg/pluginsdk/`, `cmd/mp-neo`).
+
 ## 1. Scope & Host Permission Boundaries
 
 - **Included plugins**: `ProwlarrIndexer`, `JackettIndexer`, and `CloudflareSpeedTest` (`v1.0.0`, `api_version: 1`, `runtime: binary`, Go `1.27`).
@@ -25,10 +28,10 @@ Applies to [plugins.neo/prowlarrindexer](../../../plugins.neo/prowlarrindexer/ma
 
 ## 3. Runtime Interfaces, MCP, Workflow & Proxy Routes
 
-Both plugins satisfy:
+All three Neo-Go plugins satisfy:
 `pluginsdk.Plugin`, `pluginsdk.UISchemaPlugin`, `pluginsdk.CronPlugin`, `pluginsdk.RuntimeStatusPlugin`, and `pluginsdk.HTTPProxyPlugin`.
 
-- **Required `/ping` route**: Both `plugin.go` `HandleAction`/`ServeProxyHTTP` AND `manifest.yaml` `http_proxy.routes` MUST include `/ping` (`min_role: user`) so `mp-neo plugin validate --build` (`conformance.Run`) succeeds.
+- **Required `/ping` route**: Both `plugin.go`/`handlers.go` `HandleAction`/`ServeProxyHTTP` AND `manifest.yaml` `http_proxy.routes` MUST include `/ping` (`min_role: user`) for manual `mp-neo plugin validate` (`conformance.Run`) compatibility (note: CI workflow aligns with `4Nest/moviepilot-neo-go-plugins` and does not run `plugin validate --build`).
 - **Admin UI routes**: `/status`, `/config`, `/test`, `/sync`, `/rss-url`, `/export-overlay`, `/trial-search` (`min_role: admin`). Never expose raw `apikey` values inside `/status` row items; return copyable RSS URLs only on explicit `/rss-url` / `/export-overlay` calls, and sanitize ring-buffer logs via `SanitizeURL()`.
 - **Ecosystem hooks**:
   - `exports`: `search_torrents`, `list_indexers`, `export_neo_sites`
@@ -42,4 +45,4 @@ Both plugins satisfy:
 - **Dual UI deliverables**:
   - Vite + Vue 3 SFC source (`ui/package.json`, `ui/vite.config.ts`, `ui/src/App.vue`, `bridge.ts`, `main-shadow.ts`, `main-iframe.ts`). Keep `:disabled="bridge.mode === 'shadow'"` on `<Teleport>` modals.
   - Zero-dependency Shadow DOM ESM `ui/dist/index.mjs` (`export function mount(container, ctx)`) + `ui/dist/style.css` + self-contained Community sandbox `ui/index.html` (`mp-plugin-bridge` `postMessage` + `ResizeObserver`), escaping all dynamic HTML with `escHtml()`.
-- **CI `plugin-pack.yml`**: Clones `4Nest/moviepilot-neo-go`, creates `web/dist` placeholder files (`index.html` + `assets/placeholder.txt`) required by `//go:embed` before building `/tmp/mp-neo`, temporarily adds `go mod edit -replace github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk=/tmp/mp-neo-src/pkg/pluginsdk` (reverted by `EXIT` trap), runs `go vet ./...`, `go test -v ./...`, `/tmp/mp-neo plugin validate --build`, `/tmp/mp-neo plugin pack` into `registry.json`, uploads Release assets, and syncs the generated `registry.json` (with 64-char `sha256` digests) back to `main` (`[skip ci]`) on release runs.
+- **CI `plugin-pack.yml`** (aligned with official `4Nest/moviepilot-neo-go-plugins` `ci.yml` + `publish-plugins.yml`): Checkouts `4Nest/moviepilot-neo-go` into `_core`, runs `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=1 go test -race -count=1 ./...` on every push/PR; on `workflow_dispatch` or tag push, creates `_core/web/dist/index.html` + `assets/ci-placeholder.js`, builds `/tmp/mp-neo`, runs `/tmp/mp-neo plugin pack [flags] <dir>` (no extra `validate --build` or custom Python assertions), uploads Release assets, and syncs generated `registry.json` (with 64-char `sha256` digests) back to `main` (`[skip ci]`).

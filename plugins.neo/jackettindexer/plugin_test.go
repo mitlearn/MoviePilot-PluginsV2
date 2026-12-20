@@ -24,7 +24,7 @@ func TestJackettManifestValidation(t *testing.T) {
 	if len(m.SidebarNav) != 0 {
 		t.Fatalf("expected no sidebar_nav, got %d", len(m.SidebarNav))
 	}
-	if !m.HTTPProxy.Enabled || len(m.HTTPProxy.Routes) != 7 {
+	if !m.HTTPProxy.Enabled || len(m.HTTPProxy.Routes) != 8 {
 		t.Fatalf("unexpected http_proxy config: %+v", m.HTTPProxy)
 	}
 	if len(m.MCPTools) != 2 || len(m.WorkflowActions) != 2 || len(m.Exports) != 3 {

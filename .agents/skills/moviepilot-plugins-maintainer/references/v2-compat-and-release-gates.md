@@ -2,6 +2,8 @@
 
 Applies to [package.v2.json](../../../package.v2.json), [package.v3.json](../../../package.v3.json), [.github/scripts/](../../../.github/scripts/), and [.github/workflows/release.yml](../../../.github/workflows/release.yml).
 
+- **Official Plugin Reference**: `https://github.com/jxxghp/MoviePilot-Plugins` (canonical reference for `plugins.v2/`, `plugins.v3/`, release scripts, and `release.yml`).
+
 ## 1. MoviePilot V2 Boundaries (`plugins.v2/`)
 
 - **Versioning**: `package.v2.json` entries declare `"system_version": "<3.0.0"` and `"v3": false`. Keep V2 changes limited to security hardening, bug fixes, and parity for V2 users—do not rewrite V2 into V3 Federation or `app.sdk.*`.

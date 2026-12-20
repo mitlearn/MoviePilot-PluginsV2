@@ -2,6 +2,8 @@
 
 Applies to [prowlarrindexer](../../../plugins.v3/prowlarrindexer/__init__.py), [jackettindexer](../../../plugins.v3/jackettindexer/__init__.py), [traktsync](../../../plugins.v3/traktsync/__init__.py), and [tests/v3](../../../tests/v3/).
 
+- **Official Plugin Reference**: `https://github.com/jxxghp/MoviePilot-Plugins` (core runtime: `https://github.com/jxxghp/MoviePilot`).
+
 ## 1. Modular Package Layout
 
 | Module | Prowlarr / Jackett Responsibility | TraktSync Responsibility |
