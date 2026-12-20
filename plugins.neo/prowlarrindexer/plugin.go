@@ -195,6 +195,7 @@ func (p *ProwlarrPlugin) Manifest() pluginsdk.Manifest {
 			Mode:          pluginsdk.RenderModeHybrid,
 			ESMEntry:      "ui/dist/index.mjs",
 			ESMCSS:        "ui/dist/style.css",
+			IframeEntry:   "ui/panel.html",
 			MountProtocol: pluginsdk.MountProtocolMount,
 		},
 	}

@@ -40,6 +40,17 @@ func TestManifestValidation(t *testing.T) {
 	if st, err := os.Stat(m.UI.IframeEntry); err != nil || st.IsDir() {
 		t.Fatalf("iframe_entry file missing or directory: %q (%v)", m.UI.IframeEntry, err)
 	}
+	rawPanel, err := os.ReadFile(m.UI.IframeEntry)
+	if err != nil {
+		t.Fatalf("read panel.html failed: %v", err)
+	}
+	panel := string(rawPanel)
+	if strings.Contains(panel, `<script type="module">`) {
+		t.Fatalf("panel.html must use classic <script> instead of inline type=\"module\" for sandbox/mobile compatibility")
+	}
+	if !strings.Contains(panel, "typeof ResizeObserver !== 'undefined'") || !strings.Contains(panel, "applyHostTokens") {
+		t.Fatalf("panel.html must guard ResizeObserver and sync host theme tokens")
+	}
 }
 
 func TestSanitizeURL(t *testing.T) {

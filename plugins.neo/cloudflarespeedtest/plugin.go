@@ -378,6 +378,7 @@ func (p *CFSTPlugin) Manifest() pluginsdk.Manifest {
 			Mode:          pluginsdk.RenderModeHybrid,
 			ESMEntry:      "ui/dist/index.mjs",
 			ESMCSS:        "ui/dist/style.css",
+			IframeEntry:   "ui/panel.html",
 			MountProtocol: pluginsdk.MountProtocolMount,
 		},
 	}
@@ -820,6 +821,12 @@ func (p *CFSTPlugin) ensureBinaryInstalled(ctx context.Context, action, pinnedVe
 	binPath, _ := FindInstalledCFSTBinary(dataDir, asset)
 	existingInstalled := binPath != ""
 
+	// Fast-path for speedtest runs ("ensure"): reuse the already-installed local binary
+	// without blocking on GitHub Releases API round-trips / timeouts on every run.
+	if action == "ensure" && existingInstalled {
+		return InspectBinary(dataDir, meta, asset), nil
+	}
+
 	p.updateTaskPhase("checking_binary", "检查 CFST 版本")
 
 	var rel *GitHubRelease
@@ -1008,8 +1015,8 @@ func (p *CFSTPlugin) runSpeedtestBody(ctx context.Context, runID string, opts Sp
 		return errors.New(cleanMsg)
 	}
 
-	// Step 1: Ensure binary exists (and auto-update if enabled).
-	binStatus, err := p.ensureBinaryInstalled(ctx, "install", "")
+	// Step 1: Ensure binary exists without blocking speedtests on GitHub API checks when already installed.
+	binStatus, err := p.ensureBinaryInstalled(ctx, "ensure", "")
 	if err != nil {
 		if errors.Is(err, context.Canceled) || errors.Is(ctx.Err(), context.Canceled) {
 			return nil, recordFailure("cancelled", "cancelled", "已取消", "任务已取消")
