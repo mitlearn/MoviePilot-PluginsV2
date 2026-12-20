@@ -1,9 +1,50 @@
 {
   "schema_version": 1,
   "name": "mitlearn Plugin Registry",
-  "description": "MoviePilot-Neo-Go Go 生态索引器插件源（ProwlarrIndexer / JackettIndexer）",
-  "updated_at": "2026-12-16T00:00:00Z",
+  "description": "MoviePilot-Neo-Go Go 生态插件源（ProwlarrIndexer / JackettIndexer / CloudflareSpeedTest）",
+  "updated_at": "2026-12-20T00:00:00Z",
   "plugins": [
+    {
+      "id": "CloudflareSpeedTest",
+      "name": "Cloudflare IP优选",
+      "version": "1.0.0",
+      "api_version": 1,
+      "runtime": "binary",
+      "description": "Cloudflare CDN 延迟与下载测速优选，内置 Neo 站点选择器、CF 站点探测与受管 Hosts 自动写入，原生适配系统 GitHub 加速与代理配置。",
+      "author": "mitlearn",
+      "author_url": "https://github.com/mitlearn/MoviePilot-PluginsV2",
+      "icon": "icon.png",
+      "label": "网络,站点,cloudflare,hosts",
+      "min_core_version": "v1.0.0",
+      "permissions": [
+        "kv:read",
+        "kv:write",
+        "config:read",
+        "config:write",
+        "site:read",
+        "metadata:read",
+        "notify:send",
+        "ui:esm"
+      ],
+      "artifacts": {
+        "linux/amd64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/CloudflareSpeedTest-1.0.0-linux-amd64.tar.gz",
+          "sha256": ""
+        },
+        "linux/arm64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/CloudflareSpeedTest-1.0.0-linux-arm64.tar.gz",
+          "sha256": ""
+        },
+        "linux/arm/v7": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/CloudflareSpeedTest-1.0.0-linux-armv7.tar.gz",
+          "sha256": ""
+        },
+        "darwin/arm64": {
+          "url": "https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/CloudflareSpeedTest-1.0.0-darwin-arm64.tar.gz",
+          "sha256": ""
+        }
+      }
+    },
     {
       "id": "JackettIndexer",
       "name": "Jackett索引器",

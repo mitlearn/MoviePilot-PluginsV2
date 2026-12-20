@@ -1,0 +1,149 @@
+api_version: 1
+runtime: binary
+id: CloudflareSpeedTest
+storage_namespace: CloudflareSpeedTest
+name: Cloudflare IP优选
+version: 1.0.0
+min_core_version: "v1.0.0"
+description: Cloudflare CDN 延迟与下载测速优选，内置 Neo 站点选择器、CF 站点探测与受管 Hosts 自动写入，原生适配系统 GitHub 加速与代理配置。
+author: mitlearn
+author_url: https://github.com/mitlearn/MoviePilot-PluginsV2
+icon: icon.png
+label: 网络,站点,cloudflare,hosts
+order: 17
+auth_level: 2
+binary: ./cloudflarespeedtest
+permissions:
+  - kv:read
+  - kv:write
+  - config:read
+  - config:write
+  - site:read
+  - metadata:read
+  - notify:send
+  - ui:esm
+resources:
+  max_memory_mb: 256
+http_proxy:
+  enabled: true
+  max_body_mb: 4
+  max_concurrency: 4
+  routes:
+    - prefix: /ping
+      min_role: user
+    - prefix: /status
+      min_role: admin
+    - prefix: /config
+      min_role: admin
+    - prefix: /sites
+      min_role: admin
+    - prefix: /speedtest
+      min_role: admin
+    - prefix: /binary
+      min_role: admin
+    - prefix: /hosts
+      min_role: admin
+exports:
+  - run_speedtest
+  - get_best_ips
+  - apply_hosts
+workflow_actions:
+  - id: run_speedtest
+    name: 执行 Cloudflare IP 优选
+    description: 运行 CloudflareSpeedTest (cfst) 测速并自动将优选 IP 写入受管 Hosts 区块。
+    action: /workflow/run_speedtest
+    params:
+      - key: ip_mode
+        label: IP 协议栈
+        type: select
+        options:
+          - label: 沿用插件配置
+            value: ""
+          - label: 仅 IPv4
+            value: ipv4
+          - label: 仅 IPv6
+            value: ipv6
+          - label: IPv4 + IPv6 双栈
+            value: dual
+      - key: apply_hosts
+        label: 测速后自动写入 Hosts
+        type: select
+        options:
+          - label: 是
+            value: "true"
+          - label: 否
+            value: "false"
+      - key: disable_download
+        label: 仅测延迟 (-dd)
+        type: select
+        options:
+          - label: 沿用插件配置
+            value: ""
+          - label: 是（跳过下载测速）
+            value: "true"
+          - label: 否（执行下载测速）
+            value: "false"
+    input_schema:
+      type: object
+      properties:
+        ip_mode:
+          type: string
+          description: IP 协议栈模式（ipv4 / ipv6 / dual，留空沿用插件配置）
+        apply_hosts:
+          type: boolean
+          description: 测速完成后是否自动写入受管 Hosts（默认 true）
+        disable_download:
+          type: boolean
+          description: 是否仅测延迟跳过下载测速（可选，覆盖插件配置）
+  - id: apply_hosts
+    name: 应用优选 IP 到 Hosts
+    description: 将当前或指定的优选 IPv4/IPv6 与已选站点域名写入受管 Hosts 区块。
+    action: /workflow/apply_hosts
+    params:
+      - key: ipv4
+        label: 指定 IPv4（可选）
+        type: text
+        placeholder: 留空使用当前优选 IPv4
+      - key: ipv6
+        label: 指定 IPv6（可选）
+        type: text
+        placeholder: 留空使用当前优选 IPv6
+    input_schema:
+      type: object
+      properties:
+        ipv4:
+          type: string
+          description: 指定要应用的优选 IPv4 地址（可选）
+        ipv6:
+          type: string
+          description: 指定要应用的优选 IPv6 地址（可选）
+mcp_tools:
+  - name: get_cfst_status
+    description: Get CloudflareSpeedTest current preferred IPv4/IPv6, selected site domains, managed hosts sync status, proxy route, and cfst binary version (read-only, sanitized).
+    read_only: true
+    action: /mcp/get_cfst_status
+    input_schema:
+      type: object
+      properties: {}
+  - name: list_cfst_results
+    description: List top CloudflareSpeedTest speedtest candidate IPs from the latest run with latency, download speed, packet loss, and colo (read-only).
+    read_only: true
+    action: /mcp/list_cfst_results
+    input_schema:
+      type: object
+      properties:
+        family:
+          type: string
+          description: IP family filter (ipv4, ipv6, or all; default all)
+        limit:
+          type: integer
+          description: Maximum number of candidate rows per family (default 10, max 50)
+cron_jobs:
+  - id: speedtest
+    name: "定时 Cloudflare IP 优选"
+    expr: "0 4 * * *"
+ui:
+  mode: hybrid
+  esm_entry: ui/dist/index.mjs
+  esm_css: ui/dist/style.css
+  mount_protocol: mount

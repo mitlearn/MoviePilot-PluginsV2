@@ -1,13 +1,14 @@
 # MoviePilot-Neo-Go Plugin Architecture Reference
 
-Applies to [plugins.neo/prowlarrindexer](../../../plugins.neo/prowlarrindexer/manifest.yaml), [plugins.neo/jackettindexer](../../../plugins.neo/jackettindexer/manifest.yaml), [registry.json](../../../registry.json), and [plugin-pack.yml](../../../.github/workflows/plugin-pack.yml).
+Applies to [plugins.neo/prowlarrindexer](../../../plugins.neo/prowlarrindexer/manifest.yaml), [plugins.neo/jackettindexer](../../../plugins.neo/jackettindexer/manifest.yaml), [plugins.neo/cloudflarespeedtest](../../../plugins.neo/cloudflarespeedtest/manifest.yaml), [registry.json](../../../registry.json), and [plugin-pack.yml](../../../.github/workflows/plugin-pack.yml).
 
 ## 1. Scope & Host Permission Boundaries
 
-- **Included plugins**: `ProwlarrIndexer` and `JackettIndexer` (`v1.0.0`, `api_version: 1`, `runtime: binary`, Go `1.27`).
+- **Included plugins**: `ProwlarrIndexer`, `JackettIndexer`, and `CloudflareSpeedTest` (`v1.0.0`, `api_version: 1`, `runtime: binary`, Go `1.27`).
 - **`TraktSync` excluded**: Do not port `TraktSync` to `plugins.neo/` unless explicitly authorized (Trakt free-tier limits active OAuth apps to 1).
 - **Declared permissions** (`manifest.yaml`):
-  `kv:read`, `kv:write`, `config:read`, `config:write`, `site:read`, `media:recognize`, `metadata:read`, `ui:esm`.
+  - Indexers (`ProwlarrIndexer` / `JackettIndexer`): `kv:read`, `kv:write`, `config:read`, `config:write`, `site:read`, `media:recognize`, `metadata:read`, `ui:esm`.
+  - `CloudflareSpeedTest`: `kv:read`, `kv:write`, `config:read`, `config:write`, `site:read`, `metadata:read`, `notify:send`, `ui:esm`.
 - **No `sidebar_nav`, no `iframe_entry` in YAML**: Matches UI spec (`UISpec` structs in Neo-Go `pkg/pluginsdk/manifest.go` accept `mode`, `esm_entry`, `esm_css`, `mount_protocol`). Keep `ui/index.html` alongside `ui/dist/index.mjs` without declaring unknown YAML keys.
 
 ## 2. Network & Hot-Overlay (`neo.sites.json`) Bridge
@@ -17,6 +18,10 @@ Applies to [plugins.neo/prowlarrindexer](../../../plugins.neo/prowlarrindexer/ma
 3. **Host `site:read` & `neo.sites.json` exporter** ([exporter.go](../../../plugins.neo/prowlarrindexer/exporter.go)):
    - Calls `host.ListSites(ctx)` to mark which virtual domains (`prowlarr_indexer.<id>` / `jackett_indexer.<id>`) are registered in Neo「站点管理」.
    - Generates `HotOverlayConfig` (`neo.sites.json`, mapping each indexer into `supplements` with `rss_search_url` + `public: true` + `language: "en"`) AND `HotManifest` (`manifest.json` with lowercase SHA-256 hex digest of `neo.sites.json` bytes) for `<CONFIG_DIR>/sites/` hot reload.
+4. **`CloudflareSpeedTest` Proxy Inheritance & Managed Hosts** ([proxy.go](../../../plugins.neo/cloudflarespeedtest/proxy.go), [cfst.go](../../../plugins.neo/cloudflarespeedtest/cfst.go), [hosts.go](../../../plugins.neo/cloudflarespeedtest/hosts.go)):
+   - **Automatic System Proxy & GitHub Key Inheritance**: Always follows Neo system proxy settings with zero per-plugin proxy/CFST overrides—checks `host.GetMetadataOptions(ctx)` (`ProxyEnabled`), uses optional system `GITHUB_TOKEN`/`GITHUB_KEY` (`Authorization: Bearer`) exclusively for GitHub Releases API lookups (auto-falling back to anonymous on `401`/`403`, never sending tokens to third-party `github_proxy` mirrors, and scrubbing tokens from logs & `cfst` subprocess env), uses `host.NetFetch(UseProxy: true)` for UTF-8 GitHub Releases API lookups, and inherits system env `GITHUB_PROXY` / `PROXY_HOST` / `HTTPS_PROXY` for SHA-256-verified `.tar.gz`/`.zip` `cfst` binary downloads.
+   - **Direct Speedtest Isolation**: Strips all proxy env vars (`HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`) before running `exec.CommandContext(ctx, cfst, ...)` (`-p 0`, separate IPv4 & IPv6 passes in `dual` mode, strict flag allowlist).
+   - **Site Selector & Managed `/etc/hosts`**: Reads Neo sites via `host.ListSites(ctx)` (`SiteSummary{ID, Name, Domain, Enabled, Public, RSS}`), supports optional Cloudflare header probing (`POST /sites/probe`), excludes IP literals & virtual indexer domains, writes an isolated `# >>> MoviePilot-Neo CloudflareSpeedTest START/END >>>` block with atomic rename + Docker `EXDEV`/`EBUSY` in-place write fallback, backup/restore, and read-only Copy + Docker `extra_hosts` guidance.
 
 ## 3. Runtime Interfaces, MCP, Workflow & Proxy Routes
 
@@ -37,4 +42,4 @@ Both plugins satisfy:
 - **Dual UI deliverables**:
   - Vite + Vue 3 SFC source (`ui/package.json`, `ui/vite.config.ts`, `ui/src/App.vue`, `bridge.ts`, `main-shadow.ts`, `main-iframe.ts`). Keep `:disabled="bridge.mode === 'shadow'"` on `<Teleport>` modals.
   - Zero-dependency Shadow DOM ESM `ui/dist/index.mjs` (`export function mount(container, ctx)`) + `ui/dist/style.css` + self-contained Community sandbox `ui/index.html` (`mp-plugin-bridge` `postMessage` + `ResizeObserver`), escaping all dynamic HTML with `escHtml()`.
-- **CI `plugin-pack.yml`**: Clones `4Nest/moviepilot-neo-go`, builds `/tmp/mp-neo`, temporarily adds `go mod edit -replace github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk=/tmp/mp-neo-src/pkg/pluginsdk` (reverted by `EXIT` trap), runs `go vet ./...`, `go test -v ./...`, `/tmp/mp-neo plugin validate --build`, and `/tmp/mp-neo plugin pack` into `registry.json`.
+- **CI `plugin-pack.yml`**: Clones `4Nest/moviepilot-neo-go`, creates `web/dist` placeholder files (`index.html` + `assets/placeholder.txt`) required by `//go:embed` before building `/tmp/mp-neo`, temporarily adds `go mod edit -replace github.com/4Nest/moviepilot-neo-go/pkg/pluginsdk=/tmp/mp-neo-src/pkg/pluginsdk` (reverted by `EXIT` trap), runs `go vet ./...`, `go test -v ./...`, `/tmp/mp-neo plugin validate --build`, `/tmp/mp-neo plugin pack` into `registry.json`, uploads Release assets, and syncs the generated `registry.json` (with 64-char `sha256` digests) back to `main` (`[skip ci]`) on release runs.

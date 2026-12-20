@@ -18,7 +18,7 @@ Enforce these architectural boundaries, workflows, and verification gates whenev
 |---|---|---|---|---|
 | **V2 Legacy** | `plugins.v2/`<br>`package.v2.json` | `<3.0.0` | `ProwlarrIndexer`, `JackettIndexer`, `TraktSync` | Security/bug-fix maintenance only; Python 3.9 typing (`Optional[...]`); never commit `__pycache__/*.pyc`. |
 | **V3 Modern** | `plugins.v3/`<br>`package.v3.json` | `>=3.0.0` | `ProwlarrIndexer`, `JackettIndexer`, `TraktSync` | Pure `app.sdk.*` imports + Vue 3 Module Federation; `release: true`; V3 major >= `V2 major + 1` (unified `3.x`). |
-| **Neo-Go** | `plugins.neo/`<br>`registry.json` | `Neo-Go >= v1.0.0` | `ProwlarrIndexer`, `JackettIndexer` only | Standalone Go 1.27 (`api_version: 1`); **do NOT add `TraktSync`** unless explicitly requested. |
+| **Neo-Go** | `plugins.neo/`<br>`registry.json` | `Neo-Go >= v1.0.0` | `ProwlarrIndexer`, `JackettIndexer`, `CloudflareSpeedTest` | Standalone Go 1.27 (`api_version: 1`); **do NOT add `TraktSync`** unless explicitly requested. |
 
 ## 2. Non-Negotiable Invariants
 
@@ -39,7 +39,8 @@ Enforce these architectural boundaries, workflows, and verification gates whenev
 ### MoviePilot-Neo-Go Boundaries
 - Connect directly to LAN Prowlarr/Jackett servers via Go `net/http` (do not route LAN calls through `/host/v1/net/fetch`, which blocks private IPs).
 - Implement `/ping` in both `plugin.go` and `manifest.yaml` `http_proxy.routes` for `conformance.Run`.
-- Integrate into Neo search/RSS via [exporter.go](../../../plugins.neo/prowlarrindexer/exporter.go): read `host.ListSites` (`site:read`) and export `HotOverlayConfig` `neo.sites.json` (`rss_search_url`) + SHA-256 `HotManifest` `manifest.json`.
+- Integrate indexers into Neo search/RSS via [exporter.go](../../../plugins.neo/prowlarrindexer/exporter.go): read `host.ListSites` (`site:read`) and export `HotOverlayConfig` `neo.sites.json` (`rss_search_url`) + SHA-256 `HotManifest` `manifest.json`.
+- For `CloudflareSpeedTest` (`plugins.neo/cloudflarespeedtest/`): obey Neo `github_proxy` & `proxy_host` (`host.NetFetch(UseProxy: true)` for GitHub Releases API + env/override `GITHUB_PROXY`/`PROXY_HOST` for SHA-256-verified archive downloads), strip all proxy env vars when running `cfst` so speedtests measure direct routes, and bind selected Neo `site:read` sites into the isolated `# >>> MoviePilot-Neo CloudflareSpeedTest` managed hosts block (with Docker `EXDEV`/`EBUSY` in-place write fallback and read-only copy/Docker `extra_hosts` guidance).
 - Hybrid UI (`ui.mode: hybrid`, Quiet Workbench palette) must ship pre-built Shadow DOM `ui/dist/index.mjs` + `ui/dist/style.css` + sandbox `ui/index.html` (`mp-plugin-bridge`).
 
 ## 3. Maintenance & Release Workflows

@@ -23,7 +23,7 @@
 |---|---|---|---|---|
 | **MoviePilot V2** | `plugins.v2/`<br>[package.v2.json](package.v2.json) | `ProwlarrIndexer` (`v1.8.0`)<br>`JackettIndexer` (`v1.8.0`)<br>`TraktSync` (`v0.6.0`) | `<3.0.0` | Python V2 插件接口、安全 XML/日志脱敏与 Trakt 双认证回溯修复 |
 | **MoviePilot V3** | `plugins.v3/`<br>[package.v3.json](package.v3.json) | `ProwlarrIndexer` (`v3.1.0`)<br>`JackettIndexer` (`v3.1.0`)<br>`TraktSync` (`v3.1.0`) | `>=3.0.0` | 纯 `app.sdk.*`、真异步并发、`ZoneInfo` 宿主调度、Pydantic `schemas.Response[T]`、Vue 3 Module Federation 工作台 |
-| **MoviePilot-Neo-Go** | `plugins.neo/`<br>[registry.json](registry.json) | `ProwlarrIndexer` (`v1.0.0`)<br>`JackettIndexer` (`v1.0.0`) | `Neo-Go >= v1.0.0` | Go 1.27 独立进程 (`api_version: 1`)、UDS RPC、MCP 只读工具、工作流动作、`neo.sites.json` 导出、Quiet Workbench UI |
+| **MoviePilot-Neo-Go** | `plugins.neo/`<br>[registry.json](registry.json) | `ProwlarrIndexer` (`v1.0.0`)<br>`JackettIndexer` (`v1.0.0`)<br>`CloudflareSpeedTest` (`v1.0.0`) | `Neo-Go >= v1.0.0` | Go 1.27 独立进程 (`api_version: 1`)、UDS RPC、MCP 只读工具、工作流动作、`neo.sites.json` 导出、Cloudflare IP 优选与站点 Hosts 自动托管、Quiet Workbench UI |
 
 > [!NOTE]
 > `TraktSync` 暂不移植至 `moviepilot-neo-go`（因 Trakt 免费账号 1 个活跃应用限制，优先保障 MoviePilot V2/V3 的免 OAuth 公开模式体验）。
@@ -50,14 +50,18 @@
 在 `moviepilot-neo-go` 中，第三方插件进程通过受权 `site:read` 访问宿主站点，不直接向数据库写站。请通过以下两步将 Prowlarr / Jackett 索引器加入 Neo 聚合搜索与订阅 RSS：
 
 1. **添加第三方插件源**
-   在 Neo-Go 插件源配置中填入本仓库源索引地址（通过 CI workflow `.github/workflows/plugin-pack.yml` 打包发布）：
+   在 Neo-Go 插件源配置中填入本仓库源索引地址（通过 CI workflow `.github/workflows/plugin-pack.yml` 打包发布并自动将带 `sha256` 的 `registry.json` 同步至 `main` 与 Release 附件）：
    ```
    https://raw.githubusercontent.com/mitlearn/MoviePilot-PluginsV2/main/registry.json
    ```
+   > 也可直接使用对应 Release 附件中的固定版本源地址：`https://github.com/mitlearn/MoviePilot-PluginsV2/releases/download/v1.0.0/registry.json`。
 2. **导出并启用 `neo.sites.json` 热更新**
    - 在插件的 **Quiet Workbench** 右上角点击 **「导出 neo.sites.json / RSS」**，下载生成的 `neo.sites.json` 与 SHA-256 校验文件 `manifest.json`。
    - 将两个文件放入 Neo 配置目录的 `<CONFIG_DIR>/sites/` 下（`BundleRegistry.ReloadHotOverlay` 自动免重启热加载）。
    - 在 Neo「站点管理」中添加对应虚拟域名（如 `prowlarr_indexer.12` / `jackett_indexer.iptorrents`）即可在主搜索与订阅中原生使用 Torznab 搜索和 RSS。
+3. **`CloudflareSpeedTest` 原生 IP 优选与站点 Hosts 绑定**
+   - 下载 `XIU2/CloudflareSpeedTest`（`cfst`）时原生遵守 Neo 代理配置（`metadata:read` `NetFetch` 复用宿主代理查询版本 + 继承 `GITHUB_PROXY` / `PROXY_HOST` 下载二进制并校验 SHA-256），运行 `cfst` 测速时自动剥离代理环境变量以确保直连延迟真实准确。
+   - 通过「优选站点 & Hosts 映射」页签直接从 Neo「站点管理」（`site:read`）勾选需要加速的站点（支持一键探测 Cloudflare 站点），自动提取站点域名并写入受管 `# >>> MoviePilot-Neo CloudflareSpeedTest` Hosts 区块（彻底告别旧版需要联动 `CustomHosts` 与手填占位 IP 的痛点）；若容器内 `/etc/hosts` 只读，自动提供可复制 Hosts 片段与 Docker `extra_hosts` 降级指引。
 
 ---
 
@@ -84,6 +88,7 @@
 ### 各插件详细文档
 - V3：[ProwlarrIndexer](plugins.v3/prowlarrindexer/README.md) · [JackettIndexer](plugins.v3/jackettindexer/README.md) · [TraktSync](plugins.v3/traktsync/README.md)
 - V2：[ProwlarrIndexer](plugins.v2/prowlarrindexer/README.md) · [JackettIndexer](plugins.v2/jackettindexer/README.md) · [TraktSync](plugins.v2/traktsync/README.md)
+- Neo-Go：[CloudflareSpeedTest](plugins.neo/cloudflarespeedtest/README.md) · [registry.json](registry.json)
 
 ---
 
@@ -95,7 +100,7 @@
   - `python .github/scripts/check_federation_css.py`
   - `pytest tests/v3/`
 - **Neo-Go Go 插件打包门禁**（[plugin-pack.yml](.github/workflows/plugin-pack.yml)）：
-  - 对 `plugins.neo/prowlarrindexer` 与 `plugins.neo/jackettindexer` 执行 `go vet ./...`、`go test -v ./...`、`mp-neo plugin validate --build` 与多架构 `.tar.gz` + `registry.json` 打包。
+  - 对 `plugins.neo/prowlarrindexer`、`plugins.neo/jackettindexer` 与 `plugins.neo/cloudflarespeedtest` 执行 `go vet ./...`、`go test -v ./...`、`mp-neo plugin validate --build` 与多架构 `.tar.gz` + `registry.json` 打包。
 
 ---
 
