@@ -98,10 +98,19 @@ export function createIframeBridge(pluginId = 'CloudflareSpeedTest'): PluginBrid
   window.addEventListener('message', (ev: MessageEvent) => {
     const msg = ev.data
     if (!msg || typeof msg !== 'object' || msg.channel !== BRIDGE_CHANNEL) return
-    if (msg.type === 'theme' && (msg.theme === 'light' || msg.theme === 'dark')) {
-      currentTheme = msg.theme
-      document.documentElement.setAttribute('data-theme', currentTheme)
-      listeners.forEach(fn => fn(currentTheme))
+    if (msg.type === 'theme') {
+      const nextTheme =
+        msg.theme === 'light' || msg.theme === 'dark'
+          ? msg.theme
+          : msg.colorScheme === 'light' || msg.colorScheme === 'dark'
+            ? msg.colorScheme
+            : null
+      if (nextTheme) {
+        currentTheme = nextTheme
+        document.documentElement.setAttribute('data-theme', currentTheme)
+        document.documentElement.style.colorScheme = currentTheme
+        listeners.forEach(fn => fn(currentTheme))
+      }
       return
     }
     if (msg.type === 'response' && typeof msg.id === 'string' && pending.has(msg.id)) {
@@ -157,7 +166,9 @@ export function createIframeBridge(pluginId = 'CloudflareSpeedTest'): PluginBrid
       return parsed as T
     },
     toast: (kind, msg) => {
-      void callHost('toast', { level: kind, title: msg }).catch(() => {})
+      const text = String(msg || '').trim()
+      if (!text) return
+      void callHost('toast', { level: kind, title: text }).catch(() => {})
     },
     navigate: to => {
       void callHost('navigate', { to }).catch(() => {})
@@ -166,12 +177,37 @@ export function createIframeBridge(pluginId = 'CloudflareSpeedTest'): PluginBrid
 }
 
 export function observeIframeHeight(rootEl: HTMLElement): () => void {
-  const report = () => {
-    const height = Math.max(360, Math.ceil(rootEl.scrollHeight + 16))
+  let lastHeight = 0
+  let rafId = 0
+  const flush = () => {
+    rafId = 0
+    const modalEl = document.querySelector('.neo-modal') as HTMLElement | null
+    const modalNeed = modalEl ? Math.min(Math.max(modalEl.scrollHeight, modalEl.getBoundingClientRect().height) + 80, 900) : 0
+    const measured = Math.max(rootEl.scrollHeight, rootEl.getBoundingClientRect().height, modalNeed)
+    const height = Math.max(360, Math.ceil(measured + 16))
+    if (height === lastHeight) return
+    lastHeight = height
     window.parent.postMessage({ channel: BRIDGE_CHANNEL, version: BRIDGE_VERSION, type: 'resize', height }, '*')
+  }
+  const report = () => {
+    if (rafId) return
+    rafId = window.requestAnimationFrame(flush)
   }
   const ro = new ResizeObserver(report)
   ro.observe(rootEl)
-  report()
-  return () => ro.disconnect()
+  ro.observe(document.body)
+  window.addEventListener('load', report)
+  window.addEventListener('resize', report)
+  window.addEventListener('orientationchange', report)
+  if (document.fonts && document.fonts.ready) {
+    void document.fonts.ready.then(report)
+  }
+  flush()
+  return () => {
+    if (rafId) window.cancelAnimationFrame(rafId)
+    ro.disconnect()
+    window.removeEventListener('load', report)
+    window.removeEventListener('resize', report)
+    window.removeEventListener('orientationchange', report)
+  }
 }

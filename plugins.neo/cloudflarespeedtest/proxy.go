@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
@@ -118,6 +119,24 @@ func ValidateHTTPURL(raw string) string {
 	return ""
 }
 
+// ValidateProxyURL checks that raw is a valid http://, https://, socks5://, or socks5h:// proxy URL.
+func ValidateProxyURL(raw string) string {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return ""
+	}
+	u, err := url.Parse(s)
+	if err != nil || u.Host == "" {
+		return "代理地址格式无效，必须包含有效主机与端口"
+	}
+	switch strings.ToLower(u.Scheme) {
+	case "http", "https", "socks5", "socks5h":
+		return ""
+	default:
+		return "代理地址仅支持 http://、https://、socks5:// 或 socks5h://"
+	}
+}
+
 // FormatGitHubProxyURL prefixes targetURL with mirrorPrefix while handling trailing slashes cleanly.
 func FormatGitHubProxyURL(mirrorPrefix, targetURL string) string {
 	mirror := strings.TrimSpace(mirrorPrefix)
@@ -221,6 +240,12 @@ func envProxySecrets() []string {
 
 // ResolveProxy unconditionally resolves Neo global proxy state and system environment proxy/token settings.
 func ResolveProxy(ctx context.Context, host *pluginsdk.HostClient) ResolvedProxy {
+	return ResolveProxyWithFallback(ctx, host, "", "")
+}
+
+// ResolveProxyWithFallback resolves Neo global proxy state, system env vars, and optional plugin-level
+// download fallback URLs (needed when Neo's process env whitelist strips GITHUB_PROXY / PROXY_HOST).
+func ResolveProxyWithFallback(ctx context.Context, host *pluginsdk.HostClient, fallbackGHProxy, fallbackProxyHost string) ResolvedProxy {
 	neoHostProxy := false
 	if host != nil {
 		optCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -231,6 +256,18 @@ func ResolveProxy(ctx context.Context, host *pluginsdk.HostClient) ResolvedProxy
 	}
 
 	ghProxy, ghSource, proxyHost, proxySource := readSystemProxyEnv()
+	if ghProxy == "" {
+		if fb := strings.TrimRight(strings.TrimSpace(fallbackGHProxy), "/"); fb != "" && ValidateHTTPURL(fb) == "" {
+			ghProxy = fb
+			ghSource = "plugin_fallback"
+		}
+	}
+	if proxyHost == "" {
+		if fb := strings.TrimSpace(fallbackProxyHost); fb != "" && ValidateProxyURL(fb) == "" {
+			proxyHost = fb
+			proxySource = "plugin_fallback"
+		}
+	}
 	ghToken := readSystemGitHubToken()
 
 	diag := ProxyDiagnostics{
@@ -247,7 +284,7 @@ func ResolveProxy(ctx context.Context, host *pluginsdk.HostClient) ResolvedProxy
 	case neoHostProxy:
 		diag.APIRouteSummary = "Neo 全局代理 (NetFetch)"
 	case proxyHost != "":
-		diag.APIRouteSummary = "系统代理 (" + diag.EffectiveProxyHostMasked + ")"
+		diag.APIRouteSummary = "下载代理 (" + diag.EffectiveProxyHostMasked + ")"
 	case ghProxy != "":
 		diag.APIRouteSummary = "直连 / GitHub 加速回退"
 	default:
@@ -259,13 +296,13 @@ func ResolveProxy(ctx context.Context, host *pluginsdk.HostClient) ResolvedProxy
 
 	switch {
 	case ghProxy != "" && proxyHost != "":
-		diag.DownloadRouteSummary = "GitHub 加速 (" + diag.EffectiveGitHubProxy + ") -> 系统代理回退"
+		diag.DownloadRouteSummary = "GitHub 加速 (" + diag.EffectiveGitHubProxy + ") -> 代理回退"
 	case ghProxy != "":
 		diag.DownloadRouteSummary = "GitHub 加速 (" + diag.EffectiveGitHubProxy + ")"
 	case proxyHost != "":
-		diag.DownloadRouteSummary = "系统代理 (" + diag.EffectiveProxyHostMasked + ")"
+		diag.DownloadRouteSummary = "下载代理 (" + diag.EffectiveProxyHostMasked + ")"
 	case neoHostProxy:
-		diag.DownloadRouteSummary = "跟随系统网络（Neo 全局代理已开启）"
+		diag.DownloadRouteSummary = "直连 GitHub（Neo 不透传代理给子进程，超时可填加速兜底）"
 	default:
 		diag.DownloadRouteSummary = "直连 GitHub Release"
 	}
@@ -279,13 +316,16 @@ func ResolveProxy(ctx context.Context, host *pluginsdk.HostClient) ResolvedProxy
 }
 
 // BuildHTTPClient creates a net/http.Client with explicit proxy (supporting http/https/socks5/socks5h via stdlib) or direct transport.
+// Disables HTTP/2 multiplexing to prevent intermittent "http2: timeout awaiting response headers" stalls on GitHub CDN / proxies.
 func BuildHTTPClient(proxyURL string, timeout time.Duration) (*http.Client, error) {
 	tr := &http.Transport{
 		MaxIdleConns:          8,
 		MaxIdleConnsPerHost:   4,
 		IdleConnTimeout:       45 * time.Second,
-		TLSHandshakeTimeout:   15 * time.Second,
-		ResponseHeaderTimeout: 30 * time.Second,
+		TLSHandshakeTimeout:   20 * time.Second,
+		ResponseHeaderTimeout: 45 * time.Second,
+		ForceAttemptHTTP2:     false,
+		TLSNextProto:          make(map[string]func(authority string, c *tls.Conn) http.RoundTripper),
 		Proxy:                 nil,
 	}
 	p := strings.TrimSpace(proxyURL)
@@ -297,7 +337,7 @@ func BuildHTTPClient(proxyURL string, timeout time.Duration) (*http.Client, erro
 		tr.Proxy = http.ProxyURL(u)
 	}
 	if timeout <= 0 {
-		timeout = 30 * time.Second
+		timeout = 45 * time.Second
 	}
 	return &http.Client{
 		Transport: tr,
@@ -376,6 +416,7 @@ func fetchReleaseViaHTTP(ctx context.Context, targetURL, proxyURL, githubToken s
 	if err != nil {
 		return nil, err
 	}
+	defer cli.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return nil, err
@@ -550,7 +591,7 @@ func DownloadArchiveWithFallback(
 	attempts := BuildDownloadAttempts(rp, releaseURL)
 
 	wantDigest := ExtractSHA256Digest(expectedSHA256)
-	secrets := []string{rp.EffectiveProxyHost, rp.EffectiveGitHubProxy}
+	secrets := []string{rp.EffectiveProxyHost, rp.EffectiveGitHubProxy, rp.EffectiveGitHubToken}
 	var errs []string
 
 	for _, att := range attempts {
@@ -573,6 +614,7 @@ func downloadSingleArchive(ctx context.Context, targetURL, proxyURL, dstPath, wa
 	if err != nil {
 		return false, err
 	}
+	defer cli.CloseIdleConnections()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
 	if err != nil {
 		return false, err

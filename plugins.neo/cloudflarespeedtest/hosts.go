@@ -34,21 +34,24 @@ type HostsEntry struct {
 	Domain string `json:"domain"`
 }
 
-// HostsStatus summarizes current managed /etc/hosts status, drift detection, and copy fallbacks.
+// HostsStatus summarizes current managed /etc/hosts status, drift detection, Docker scope, and copy fallbacks.
 type HostsStatus struct {
-	Path                string       `json:"path"`
-	Writable            bool         `json:"writable"`
-	Error               string       `json:"error"`
-	ManagedActive       bool         `json:"managed_active"`
-	InSync              bool         `json:"in_sync"`
-	MappedDomainCount   int          `json:"mapped_domain_count"`
-	TargetDomainCount   int          `json:"target_domain_count"`
-	ManagedBlockPreview string       `json:"managed_block_preview"`
-	CurrentManagedBlock string       `json:"current_managed_block"`
-	DockerExtraHosts    []string     `json:"docker_extra_hosts"`
-	Entries             []HostsEntry `json:"entries"`
-	LastAppliedAt       string       `json:"last_applied_at"`
-	HasBackup           bool         `json:"has_backup"`
+	Path                 string       `json:"path"`
+	Writable             bool         `json:"writable"`
+	Error                string       `json:"error"`
+	InDocker             bool         `json:"in_docker"`
+	ExternalHostsMounted bool         `json:"external_hosts_mounted"`
+	ScopeNote            string       `json:"scope_note"`
+	ManagedActive        bool         `json:"managed_active"`
+	InSync               bool         `json:"in_sync"`
+	MappedDomainCount    int          `json:"mapped_domain_count"`
+	TargetDomainCount    int          `json:"target_domain_count"`
+	ManagedBlockPreview  string       `json:"managed_block_preview"`
+	CurrentManagedBlock  string       `json:"current_managed_block"`
+	DockerExtraHosts     []string     `json:"docker_extra_hosts"`
+	Entries              []HostsEntry `json:"entries"`
+	LastAppliedAt        string       `json:"last_applied_at"`
+	HasBackup            bool         `json:"has_backup"`
 }
 
 // DefaultHostsPath returns the platform default hosts file path.
@@ -387,13 +390,87 @@ func CheckHostsWritable(hostsPath string) (bool, string) {
 }
 
 func formatHostsPermError(hostsPath string, err error) string {
-	return fmt.Sprintf("无法写入 %s (%s)。若在 Docker 容器中运行，请确认容器具备 /etc/hosts 写权限或使用「复制 Hosts / Docker extra_hosts」方案。", hostsPath, err.Error())
+	return fmt.Sprintf("无法写入 %s (%s)。若在 Docker 容器中运行，请确认容器内 /etc/hosts 具备写权限（或非 :ro 只读挂载），也可使用「复制 Hosts / Docker extra_hosts」方案。", hostsPath, err.Error())
+}
+
+// isRunningInContainer detects whether the plugin process is running inside Docker/Podman/Kubernetes.
+func isRunningInContainer() bool {
+	if runtime.GOOS != "linux" {
+		return false
+	}
+	for _, marker := range []string{"/.dockerenv", "/run/.containerenv"} {
+		if _, err := os.Stat(marker); err == nil {
+			return true
+		}
+	}
+	if raw, err := os.ReadFile("/proc/1/cgroup"); err == nil {
+		low := strings.ToLower(string(raw))
+		for _, tok := range []string{"docker", "containerd", "kubepods", "podman", "lxc"} {
+			if strings.Contains(low, tok) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// parseDockerHostsMountInfo parses Linux /proc/self/mountinfo to determine whether targetPath
+// is Docker's auto-generated per-container hosts file or an externally bind-mounted hosts file.
+func parseDockerHostsMountInfo(mountInfoText, targetPath string) (found bool, externalMounted bool) {
+	trimmed := strings.TrimSpace(targetPath)
+	if trimmed == "" {
+		return false, false
+	}
+	want := filepath.ToSlash(filepath.Clean(trimmed))
+	for _, line := range strings.Split(strings.ReplaceAll(mountInfoText, "\r\n", "\n"), "\n") {
+		fields := strings.Fields(line)
+		if len(fields) < 5 {
+			continue
+		}
+		mountPoint := strings.ReplaceAll(fields[4], `\040`, " ")
+		if filepath.ToSlash(filepath.Clean(mountPoint)) != want {
+			continue
+		}
+		found = true
+		rootPath := strings.ToLower(strings.ReplaceAll(fields[3], `\040`, " "))
+		isInternalContainerHosts := strings.Contains(rootPath, "/containers/") ||
+			strings.Contains(rootPath, "/sandboxes/") ||
+			strings.Contains(rootPath, "/kubelet/pods/") ||
+			strings.Contains(rootPath, "/var/lib/docker/") ||
+			strings.Contains(rootPath, "/var/lib/containerd/") ||
+			strings.Contains(rootPath, "/var/lib/containers/") ||
+			strings.Contains(rootPath, "/docker/containers/")
+		externalMounted = !isInternalContainerHosts
+	}
+	return found, externalMounted
+}
+
+// DetectDockerHostsEnv detects container runtime and whether hostsPath is an external host bind mount.
+func DetectDockerHostsEnv(hostsPath string) (inDocker bool, externalMounted bool, scopeNote string) {
+	inDocker = isRunningInContainer()
+	if !inDocker {
+		return false, false, ""
+	}
+	resolved := ResolveHostsPath(hostsPath)
+	if raw, err := os.ReadFile("/proc/self/mountinfo"); err == nil {
+		if found, ext := parseDockerHostsMountInfo(string(raw), resolved); found {
+			externalMounted = ext
+		}
+	}
+	if externalMounted {
+		return true, true, "已检测到外部挂载的 hosts 文件，写入后将同步对容器及挂载宿主机生效。"
+	}
+	if resolved != "/etc/hosts" {
+		return true, false, fmt.Sprintf("当前运行于 Docker 容器内，自定义 Hosts 目标路径为 %s（非系统 /etc/hosts）；请确保该路径已挂载或被外部 DNS/宿主机读取。", resolved)
+	}
+	return true, false, "当前运行于 Docker 容器内且未挂载外部宿主机 hosts：优选 IP 优先写入容器内部 /etc/hosts 立即对 MoviePilot 生效（容器重启后插件启动将自动回写）；如需同步至宿主机或其他容器，请挂载宿主机 hosts 或使用 Docker extra_hosts。"
 }
 
 // InspectHosts inspects hostsPath, computes sync drift vs target domains & active IPs, and generates copy previews.
 func InspectHosts(hostsPath, dataDir, ipMode, ipv4, ipv6 string, targetDomains []string, lastAppliedAt string) (HostsStatus, map[string]string, map[string]string) {
 	resolvedPath := ResolveHostsPath(hostsPath)
 	writable, writeErr := CheckHostsWritable(resolvedPath)
+	inDocker, externalMounted, scopeNote := DetectDockerHostsEnv(resolvedPath)
 
 	rawBytes, readErr := os.ReadFile(resolvedPath)
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) && writeErr == "" {
@@ -423,19 +500,22 @@ func InspectHosts(hostsPath, dataDir, ipMode, ipv4, ipv6 string, targetDomains [
 	}
 
 	status := HostsStatus{
-		Path:                resolvedPath,
-		Writable:            writable,
-		Error:               writeErr,
-		ManagedActive:       found && len(currentEntries) > 0,
-		InSync:              inSync,
-		MappedDomainCount:   len(mappedSet),
-		TargetDomainCount:   len(cleanTargets),
-		ManagedBlockPreview: previewBlock,
-		CurrentManagedBlock: currentBlock,
-		DockerExtraHosts:    dockerExtra,
-		Entries:             currentEntries,
-		LastAppliedAt:       lastAppliedAt,
-		HasBackup:           hasBackup,
+		Path:                 resolvedPath,
+		Writable:             writable,
+		Error:                writeErr,
+		InDocker:             inDocker,
+		ExternalHostsMounted: externalMounted,
+		ScopeNote:            scopeNote,
+		ManagedActive:        found && len(currentEntries) > 0,
+		InSync:               inSync,
+		MappedDomainCount:    len(mappedSet),
+		TargetDomainCount:    len(cleanTargets),
+		ManagedBlockPreview:  previewBlock,
+		CurrentManagedBlock:  currentBlock,
+		DockerExtraHosts:     dockerExtra,
+		Entries:              currentEntries,
+		LastAppliedAt:        lastAppliedAt,
+		HasBackup:            hasBackup,
 	}
 	return status, byV4, byV6
 }
@@ -498,6 +578,7 @@ func ApplyManagedHosts(hostsPath, dataDir, ipMode, ipv4, ipv6 string, domains []
 	}
 
 	nowStr := time.Now().Format("2006-01-02 15:04:05")
+	expectedEntries, _ := BuildManagedEntries(ipMode, useV4, useV6, cleanDomains)
 	block := BuildManagedBlock(ipMode, useV4, useV6, cleanDomains, nowStr)
 
 	hostsFileMu.Lock()
@@ -514,6 +595,14 @@ func ApplyManagedHosts(hostsPath, dataDir, ipMode, ipv4, ipv6 string, domains []
 	nextContent := spliceManagedBlock(string(rawBytes), block)
 	if werr := writeHostsFileResilient(resolvedPath, []byte(nextContent)); werr != nil {
 		return "", fmt.Errorf("%s", formatHostsPermError(resolvedPath, werr))
+	}
+	// Readback verification ensures the exact managed entries actually persisted inside Docker /etc/hosts.
+	verifyBytes, verr := os.ReadFile(resolvedPath)
+	if verr != nil {
+		return "", fmt.Errorf("写入 %s 后回读校验失败: %w", resolvedPath, verr)
+	}
+	if ok, _, entries, _, _ := ParseManagedBlock(string(verifyBytes)); !computeHostsInSync(ok, entries, expectedEntries) {
+		return "", fmt.Errorf("写入 %s 后回读校验失败：未检测到一致的托管区块，请检查容器挂载策略", resolvedPath)
 	}
 	return nowStr, nil
 }
@@ -636,34 +725,60 @@ func spliceManagedBlock(existing string, newBlock string) string {
 	return strings.Join(outLines, eol) + eol
 }
 
-// writeHostsFileResilient tries atomic temp-file + rename first, then falls back to in-place
-// O_WRONLY|O_TRUNC write (essential for Docker bind-mounted /etc/hosts where rename returns EBUSY/EXDEV).
+// writeHostsFileResilient guarantees reliable writes for both normal files and Docker bind-mounted /etc/hosts:
+// tries atomic temp-file + rename when not a Docker /etc/hosts bind mount, and falls back to in-place
+// O_WRONLY + Truncate(0) + Seek(0,0) + Write + Sync (which works even when /etc is RO or rename returns EBUSY/EXDEV).
 func writeHostsFileResilient(targetPath string, data []byte) error {
 	mode := os.FileMode(0o644)
+	exists := false
 	if info, err := os.Stat(targetPath); err == nil {
 		mode = info.Mode().Perm()
+		exists = true
 	}
 
-	dir := filepath.Dir(targetPath)
-	tmp, tmpErr := os.CreateTemp(dir, ".mp-cfst-hosts-*")
-	if tmpErr == nil {
-		tmpName := tmp.Name()
-		_, wErr := tmp.Write(data)
-		sErr := tmp.Sync()
-		cErr := tmp.Close()
-		if wErr == nil && sErr == nil && cErr == nil {
-			_ = os.Chmod(tmpName, mode)
-			if rErr := os.Rename(tmpName, targetPath); rErr == nil {
-				return nil
+	// Inside Docker, /etc/hosts is a single-file bind mount where os.Rename always fails with EBUSY.
+	// Jump straight to in-place write for existing Docker /etc/hosts to avoid leaving stray temp probes in /etc.
+	skipAtomicRename := exists && isRunningInContainer() && filepath.Clean(targetPath) == "/etc/hosts"
+	if !skipAtomicRename {
+		dir := filepath.Dir(targetPath)
+		tmp, tmpErr := os.CreateTemp(dir, ".mp-cfst-hosts-*")
+		if tmpErr == nil {
+			tmpName := tmp.Name()
+			_, wErr := tmp.Write(data)
+			sErr := tmp.Sync()
+			cErr := tmp.Close()
+			if wErr == nil && sErr == nil && cErr == nil {
+				_ = os.Chmod(tmpName, mode)
+				if rErr := os.Rename(tmpName, targetPath); rErr == nil {
+					return nil
+				}
 			}
+			_ = os.Remove(tmpName)
 		}
-		_ = os.Remove(tmpName)
 	}
 
-	// Fallback: direct in-place truncation write (handles Docker bind-mounted /etc/hosts).
-	f, err := os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
-	if err != nil {
-		return err
+	// In-place write: prefer opening existing file with O_WRONLY (no O_CREATE) for read-only parent dirs / Docker mounts.
+	var (
+		f   *os.File
+		err error
+	)
+	if exists {
+		f, err = os.OpenFile(targetPath, os.O_WRONLY, mode)
+	}
+	if !exists || err != nil {
+		f, err = os.OpenFile(targetPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, mode)
+		if err != nil {
+			return err
+		}
+	} else {
+		if err := f.Truncate(0); err != nil {
+			_ = f.Close()
+			return err
+		}
+		if _, err := f.Seek(0, 0); err != nil {
+			_ = f.Close()
+			return err
+		}
 	}
 	if _, err := f.Write(data); err != nil {
 		_ = f.Close()

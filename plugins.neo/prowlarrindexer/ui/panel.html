@@ -10,6 +10,8 @@
       body {
         margin: 0;
         padding: 0;
+        width: 100%;
+        overflow-x: hidden;
         background: transparent;
         color-scheme: dark;
       }
@@ -26,8 +28,11 @@
       const API_KEY_HELP = '在 Prowlarr Settings → General → Security 查看'
       const EXCHANGE_NAME = 'Prowlarr'
 
+      const ac = new AbortController()
+      const { signal } = ac
       let seq = 1
       let currentTheme = 'dark'
+      document.documentElement.setAttribute('data-theme', currentTheme)
       const listeners = new Set()
       const pending = new Map()
 
@@ -39,23 +44,35 @@
         })
       }
 
-      window.addEventListener('message', ev => {
-        const msg = ev.data
-        if (!msg || typeof msg !== 'object' || msg.channel !== CHANNEL) return
-        if (msg.type === 'theme' && (msg.theme === 'light' || msg.theme === 'dark')) {
-          currentTheme = msg.theme
-          document.documentElement.setAttribute('data-theme', currentTheme)
-          document.documentElement.style.colorScheme = currentTheme
-          listeners.forEach(fn => fn(currentTheme))
-          return
-        }
-        if (msg.type === 'response' && typeof msg.id === 'string' && pending.has(msg.id)) {
-          const slot = pending.get(msg.id)
-          pending.delete(msg.id)
-          if (msg.ok) slot.resolve(msg.data)
-          else slot.reject(new Error(msg.error || '宿主桥调用失败'))
-        }
-      })
+      window.addEventListener(
+        'message',
+        ev => {
+          const msg = ev.data
+          if (!msg || typeof msg !== 'object' || msg.channel !== CHANNEL) return
+          if (msg.type === 'theme') {
+            const nextTheme =
+              msg.theme === 'light' || msg.theme === 'dark'
+                ? msg.theme
+                : msg.colorScheme === 'light' || msg.colorScheme === 'dark'
+                  ? msg.colorScheme
+                  : null
+            if (nextTheme) {
+              currentTheme = nextTheme
+              document.documentElement.setAttribute('data-theme', currentTheme)
+              document.documentElement.style.colorScheme = currentTheme
+              listeners.forEach(fn => fn(currentTheme))
+            }
+            return
+          }
+          if (msg.type === 'response' && typeof msg.id === 'string' && pending.has(msg.id)) {
+            const slot = pending.get(msg.id)
+            pending.delete(msg.id)
+            if (msg.ok) slot.resolve(msg.data)
+            else slot.reject(new Error(msg.error || '宿主桥调用失败'))
+          }
+        },
+        { signal },
+      )
 
       window.parent.postMessage({ channel: CHANNEL, version: VERSION, type: 'ready' }, '*')
 
@@ -152,8 +169,14 @@
         const a = document.createElement('a')
         a.href = url
         a.download = filename
-        a.click()
-        URL.revokeObjectURL(url)
+        a.style.display = 'none'
+        document.body.appendChild(a)
+        try {
+          a.click()
+        } finally {
+          document.body.removeChild(a)
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+        }
       }
 
       const container = document.getElementById('app')
@@ -408,8 +431,16 @@
         config: root.querySelector('[data-panel="config"]'),
       }
 
+      let lastReportedHeight = 0
       const reportHeight = () => {
-        const height = Math.max(360, Math.ceil(root.scrollHeight + 16))
+        const modalEl = modalHostEl.querySelector('.neo-modal')
+        const modalHeight = modalEl
+          ? Math.max(modalEl.scrollHeight, modalEl.getBoundingClientRect().height) + 64
+          : 0
+        const measured = Math.max(root.scrollHeight, root.getBoundingClientRect().height, modalHeight)
+        const height = Math.max(360, Math.ceil(measured + 16))
+        if (height === lastReportedHeight) return
+        lastReportedHeight = height
         window.parent.postMessage({ channel: CHANNEL, version: VERSION, type: 'resize', height }, '*')
       }
 
@@ -495,6 +526,7 @@
             <div class="neo-kpi-hint neo-mono">kv · config · site:read · media:recognize · ui:esm</div>
           </div>
         `
+        reportHeight()
       }
 
       function renderSelectOptions() {
@@ -729,6 +761,8 @@
               </div>
             </div>
           `
+          reportHeight()
+          requestAnimationFrame(reportHeight)
           return
         }
 
@@ -745,10 +779,13 @@
               </div>
             </div>
           `
+          reportHeight()
+          requestAnimationFrame(reportHeight)
           return
         }
 
         modalHostEl.innerHTML = ''
+        reportHeight()
       }
 
       function renderAllDynamic() {
@@ -960,92 +997,151 @@
       }
 
       for (const btn of tabBtns) {
-        btn.addEventListener('click', () => switchTab(btn.dataset.tab || 'bridge'))
+        btn.addEventListener('click', () => switchTab(btn.dataset.tab || 'bridge'), { signal })
       }
-      btnSync.addEventListener('click', () => void syncIndexers())
-      btnExport.addEventListener('click', () => void openExportModal())
-      btnRefreshIdx.addEventListener('click', () => void loadStatus())
-      btnRefreshLog.addEventListener('click', () => void loadStatus())
+      btnSync.addEventListener('click', () => void syncIndexers(), { signal })
+      btnExport.addEventListener('click', () => void openExportModal(), { signal })
+      btnRefreshIdx.addEventListener('click', () => void loadStatus(), { signal })
+      btnRefreshLog.addEventListener('click', () => void loadStatus(), { signal })
 
-      filterQueryEl.addEventListener('input', () => {
-        state.filterQuery = filterQueryEl.value
-        renderIndexersAndLogs()
-      })
-      filterPrivacyEl.addEventListener('change', () => {
-        state.filterPrivacy = filterPrivacyEl.value
-        renderIndexersAndLogs()
-      })
-      filterCategoryEl.addEventListener('change', () => {
-        state.filterCategory = filterCategoryEl.value
-        renderIndexersAndLogs()
-      })
-      indexerWellEl.addEventListener('click', ev => {
-        const btn = ev.target instanceof Element ? ev.target.closest('[data-rss-id]') : null
-        if (!btn) return
-        const id = btn.getAttribute('data-rss-id') || ''
-        const name = btn.getAttribute('data-rss-name') || id
-        if (id) void copyRSS(id, name)
-      })
+      filterQueryEl.addEventListener(
+        'input',
+        () => {
+          state.filterQuery = filterQueryEl.value
+          renderIndexersAndLogs()
+        },
+        { signal },
+      )
+      filterPrivacyEl.addEventListener(
+        'change',
+        () => {
+          state.filterPrivacy = filterPrivacyEl.value
+          renderIndexersAndLogs()
+        },
+        { signal },
+      )
+      filterCategoryEl.addEventListener(
+        'change',
+        () => {
+          state.filterCategory = filterCategoryEl.value
+          renderIndexersAndLogs()
+        },
+        { signal },
+      )
+      indexerWellEl.addEventListener(
+        'click',
+        ev => {
+          const btn = ev.target instanceof Element ? ev.target.closest('[data-rss-id]') : null
+          if (!btn) return
+          const id = btn.getAttribute('data-rss-id') || ''
+          const name = btn.getAttribute('data-rss-name') || id
+          if (id) void copyRSS(id, name)
+        },
+        { signal },
+      )
 
-      trialKeywordEl.addEventListener('input', () => {
-        state.trialKeyword = trialKeywordEl.value
-        btnTrialSearch.disabled = state.searching || !state.trialKeyword.trim()
-      })
-      trialKeywordEl.addEventListener('keyup', ev => {
-        if (ev.key === 'Enter' && !btnTrialSearch.disabled) void runTrialSearch()
-      })
-      trialMtypeEl.addEventListener('change', () => { state.trialMtype = trialMtypeEl.value })
-      trialIndexerEl.addEventListener('change', () => { state.trialIndexer = trialIndexerEl.value })
-      btnTrialSearch.addEventListener('click', () => void runTrialSearch())
+      trialKeywordEl.addEventListener(
+        'input',
+        () => {
+          state.trialKeyword = trialKeywordEl.value
+          btnTrialSearch.disabled = state.searching || !state.trialKeyword.trim()
+        },
+        { signal },
+      )
+      trialKeywordEl.addEventListener(
+        'keyup',
+        ev => {
+          if (ev.key === 'Enter' && !btnTrialSearch.disabled) void runTrialSearch()
+        },
+        { signal },
+      )
+      trialMtypeEl.addEventListener('change', () => { state.trialMtype = trialMtypeEl.value }, { signal })
+      trialIndexerEl.addEventListener('change', () => { state.trialIndexer = trialIndexerEl.value }, { signal })
+      btnTrialSearch.addEventListener('click', () => void runTrialSearch(), { signal })
 
-      cfgEnabledEl.addEventListener('change', () => { state.form.enabled = cfgEnabledEl.checked })
-      cfgMusicEl.addEventListener('change', () => { state.form.music_enabled = cfgMusicEl.checked })
-      cfgHostEl.addEventListener('input', () => { state.form.host = cfgHostEl.value })
-      cfgApiKeyEl.addEventListener('input', () => { state.form.api_key = cfgApiKeyEl.value })
-      cfgCronEl.addEventListener('input', () => { state.form.cron = cfgCronEl.value })
-      cfgProxyEl.addEventListener('change', () => { state.form.proxy = cfgProxyEl.checked })
-      btnTest.addEventListener('click', () => void testConnection())
-      btnSave.addEventListener('click', () => void saveConfig(false))
-      btnSaveSync.addEventListener('click', () => void saveConfig(true))
+      cfgEnabledEl.addEventListener('change', () => { state.form.enabled = cfgEnabledEl.checked }, { signal })
+      cfgMusicEl.addEventListener('change', () => { state.form.music_enabled = cfgMusicEl.checked }, { signal })
+      cfgHostEl.addEventListener('input', () => { state.form.host = cfgHostEl.value }, { signal })
+      cfgApiKeyEl.addEventListener('input', () => { state.form.api_key = cfgApiKeyEl.value }, { signal })
+      cfgCronEl.addEventListener('input', () => { state.form.cron = cfgCronEl.value }, { signal })
+      cfgProxyEl.addEventListener('change', () => { state.form.proxy = cfgProxyEl.checked }, { signal })
+      btnTest.addEventListener('click', () => void testConnection(), { signal })
+      btnSave.addEventListener('click', () => void saveConfig(false), { signal })
+      btnSaveSync.addEventListener('click', () => void saveConfig(true), { signal })
 
-      modalHostEl.addEventListener('click', async ev => {
-        const target = ev.target
-        if (!(target instanceof Element)) return
-        const backdrop = target.getAttribute('data-modal-backdrop')
-        const closeName = target.closest('[data-modal-close]')?.getAttribute('data-modal-close')
-        if (backdrop === 'export' || closeName === 'export') {
-          state.exportModalOpen = false
-          renderModals()
-          return
-        }
-        if (backdrop === 'rss' || closeName === 'rss') {
-          state.rssModalOpen = false
-          renderModals()
-          return
-        }
-        const actionBtn = target.closest('[data-export-action]')
-        if (!actionBtn || !state.exportData) return
-        const act = actionBtn.getAttribute('data-export-action')
-        if (act === 'copy-sites') {
-          const ok = await copyText(state.exportData.neo_sites_json)
-          bridge.toast(ok ? 'success' : 'info', ok ? '已复制 neo.sites.json' : '当前沙箱受限，请在下方代码框中手动全选复制')
-        } else if (act === 'dl-sites') {
-          downloadTextFile('neo.sites.json', state.exportData.neo_sites_json)
-        } else if (act === 'copy-manifest') {
-          const ok = await copyText(state.exportData.manifest_json)
-          bridge.toast(ok ? 'success' : 'info', ok ? '已复制 manifest.json' : '当前沙箱受限，请在下方代码框中手动全选复制')
-        } else if (act === 'dl-manifest') {
-          downloadTextFile('manifest.json', state.exportData.manifest_json)
-        }
-      })
+      modalHostEl.addEventListener(
+        'click',
+        async ev => {
+          const target = ev.target
+          if (!(target instanceof Element)) return
+          const backdrop = target.getAttribute('data-modal-backdrop')
+          const closeName = target.closest('[data-modal-close]')?.getAttribute('data-modal-close')
+          if (backdrop === 'export' || closeName === 'export') {
+            state.exportModalOpen = false
+            renderModals()
+            return
+          }
+          if (backdrop === 'rss' || closeName === 'rss') {
+            state.rssModalOpen = false
+            renderModals()
+            return
+          }
+          const actionBtn = target.closest('[data-export-action]')
+          if (!actionBtn || !state.exportData) return
+          const act = actionBtn.getAttribute('data-export-action')
+          if (act === 'copy-sites') {
+            const ok = await copyText(state.exportData.neo_sites_json)
+            bridge.toast(ok ? 'success' : 'info', ok ? '已复制 neo.sites.json' : '当前沙箱受限，请在下方代码框中手动全选复制')
+          } else if (act === 'dl-sites') {
+            downloadTextFile('neo.sites.json', state.exportData.neo_sites_json)
+            bridge.toast('info', '已触发下载 neo.sites.json；若沙箱限制下载请点击「复制内容」')
+          } else if (act === 'copy-manifest') {
+            const ok = await copyText(state.exportData.manifest_json)
+            bridge.toast(ok ? 'success' : 'info', ok ? '已复制 manifest.json' : '当前沙箱受限，请在下方代码框中手动全选复制')
+          } else if (act === 'dl-manifest') {
+            downloadTextFile('manifest.json', state.exportData.manifest_json)
+            bridge.toast('info', '已触发下载 manifest.json；若沙箱限制下载请点击「复制内容」')
+          }
+        },
+        { signal },
+      )
 
-      bridge.onThemeChange(next => {
+      window.addEventListener(
+        'keydown',
+        ev => {
+          if (ev.key !== 'Escape') return
+          if (state.exportModalOpen || state.rssModalOpen) {
+            state.exportModalOpen = false
+            state.rssModalOpen = false
+            renderModals()
+          }
+        },
+        { signal },
+      )
+
+      const unsubTheme = bridge.onThemeChange(next => {
         state.theme = next === 'light' ? 'light' : 'dark'
         root.setAttribute('data-theme', state.theme)
       })
 
       const ro = new ResizeObserver(reportHeight)
       ro.observe(root)
+      ro.observe(document.body)
+      window.addEventListener('load', reportHeight, { signal })
+      window.addEventListener('resize', reportHeight, { signal })
+      window.addEventListener('orientationchange', reportHeight, { signal })
+      if (document.fonts && document.fonts.ready) {
+        void document.fonts.ready.then(reportHeight)
+      }
+      window.addEventListener(
+        'beforeunload',
+        () => {
+          unsubTheme()
+          ro.disconnect()
+          ac.abort()
+        },
+        { once: true },
+      )
 
       renderAllDynamic()
       reportHeight()

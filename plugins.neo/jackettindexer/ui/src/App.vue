@@ -302,8 +302,14 @@ function downloadFile(filename: string, content: string) {
   const a = document.createElement('a')
   a.href = url
   a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  try {
+    a.click()
+  } finally {
+    document.body.removeChild(a)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
 }
 
 async function copyFileContent(label: string, content: string) {

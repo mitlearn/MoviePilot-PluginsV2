@@ -309,21 +309,60 @@ func ensureWritableDir(dir string) bool {
 	return true
 }
 
-// FindInstalledCFSTBinary locates cfst (or legacy CloudflareST) executable inside dataDir.
+// FindInstalledCFSTBinary locates cfst (or legacy CloudflareST) executable inside dataDir, dataDir/bin, or system PATH.
 func FindInstalledCFSTBinary(dataDir string, asset PlatformAsset) (binPath string, binName string) {
-	if strings.TrimSpace(dataDir) == "" {
-		return "", asset.BinaryName
+	candidates := make([]string, 0, 2)
+	if asset.BinaryName != "" {
+		candidates = append(candidates, asset.BinaryName)
 	}
-	for _, candidate := range []string{asset.BinaryName, asset.LegacyBinaryName} {
-		if candidate == "" {
-			continue
+	if asset.LegacyBinaryName != "" && asset.LegacyBinaryName != asset.BinaryName {
+		candidates = append(candidates, asset.LegacyBinaryName)
+	}
+	if strings.TrimSpace(dataDir) != "" {
+		for _, dir := range []string{dataDir, filepath.Join(dataDir, "bin")} {
+			for _, candidate := range candidates {
+				p := filepath.Join(dir, candidate)
+				if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Size() > 0 {
+					return p, candidate
+				}
+			}
 		}
-		p := filepath.Join(dataDir, candidate)
-		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.Size() > 0 {
-			return p, candidate
+	}
+	for _, candidate := range candidates {
+		if p, err := exec.LookPath(candidate); err == nil && strings.TrimSpace(p) != "" {
+			if info, statErr := os.Stat(p); statErr == nil && !info.IsDir() && info.Size() > 0 {
+				return p, candidate
+			}
 		}
 	}
 	return "", asset.BinaryName
+}
+
+// ResolveIPListFile locates ip.txt or ipv6.txt in dataDir, dataDir/bin, or alongside the installed binary.
+func ResolveIPListFile(dataDir, binPath, fileName string) string {
+	dirs := make([]string, 0, 3)
+	if strings.TrimSpace(dataDir) != "" {
+		dirs = append(dirs, dataDir, filepath.Join(dataDir, "bin"))
+	}
+	if strings.TrimSpace(binPath) != "" {
+		dirs = append(dirs, filepath.Dir(binPath))
+	}
+	seen := make(map[string]bool, len(dirs))
+	for _, dir := range dirs {
+		clean := filepath.Clean(dir)
+		if clean == "" || clean == "." || seen[clean] {
+			continue
+		}
+		seen[clean] = true
+		p := filepath.Join(clean, fileName)
+		if CountNonEmptyIPFileLines(p) > 0 {
+			return p
+		}
+	}
+	if strings.TrimSpace(dataDir) != "" {
+		return filepath.Join(dataDir, fileName)
+	}
+	return fileName
 }
 
 // CountNonEmptyIPFileLines counts non-empty, non-comment CIDR lines in ip.txt or ipv6.txt.
@@ -343,7 +382,7 @@ func CountNonEmptyIPFileLines(filePath string) int {
 	return count
 }
 
-// InspectBinary inspects dataDir for installed cfst binary and IP list files.
+// InspectBinary inspects dataDir (and system PATH) for installed cfst binary and IP list files.
 func InspectBinary(dataDir string, meta BinaryMeta, asset PlatformAsset) BinaryStatus {
 	binPath, binName := FindInstalledCFSTBinary(dataDir, asset)
 	installed := binPath != ""
@@ -362,8 +401,8 @@ func InspectBinary(dataDir string, meta BinaryMeta, asset PlatformAsset) BinaryS
 		OSArch:          asset.OSArch,
 		AssetName:       asset.AssetName,
 		SHA256Verified:  meta.SHA256Verified,
-		IPv4Lines:       CountNonEmptyIPFileLines(filepath.Join(dataDir, "ip.txt")),
-		IPv6Lines:       CountNonEmptyIPFileLines(filepath.Join(dataDir, "ipv6.txt")),
+		IPv4Lines:       CountNonEmptyIPFileLines(ResolveIPListFile(dataDir, binPath, "ip.txt")),
+		IPv6Lines:       CountNonEmptyIPFileLines(ResolveIPListFile(dataDir, binPath, "ipv6.txt")),
 		Error:           meta.LastError,
 	}
 }
@@ -788,6 +827,7 @@ func SanitizedCommandEnv(baseEnv []string) []string {
 		key := strings.ToUpper(strings.TrimSpace(entry[:eq]))
 		switch key {
 		case "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "PROXY_HOST", "MP_PROXY_HOST",
+			"GITHUB_PROXY", "MP_GITHUB_PROXY",
 			"GITHUB_TOKEN", "MP_GITHUB_TOKEN", "GITHUB_KEY", "MP_GITHUB_KEY", "GITHUB_API_KEY":
 			continue
 		}
@@ -938,6 +978,7 @@ func ProbeSitesCloudflare(ctx context.Context, targets []SiteBindingItem) []Site
 	}
 
 	cli, _ := BuildHTTPClient("", 5*time.Second)
+	defer cli.CloseIdleConnections()
 	cli.CheckRedirect = func(_ *http.Request, via []*http.Request) error {
 		if len(via) >= 3 {
 			return http.ErrUseLastResponse

@@ -62,6 +62,8 @@ type PluginConfig struct {
 	AllIP               bool     `json:"all_ip"`
 	TimeoutSeconds      int      `json:"timeout_seconds"`
 	AdditionalArgs      string   `json:"additional_args"`
+	DownloadGitHubProxy string   `json:"download_github_proxy"`
+	DownloadProxyHost   string   `json:"download_proxy_host"`
 }
 
 // DefaultPluginConfig returns defaults matching the locked Phase 2 schema.
@@ -378,6 +380,7 @@ func (p *CFSTPlugin) Manifest() pluginsdk.Manifest {
 			Mode:          pluginsdk.RenderModeHybrid,
 			ESMEntry:      "ui/dist/index.mjs",
 			ESMCSS:        "ui/dist/style.css",
+			IframeEntry:   "ui/panel.html",
 			MountProtocol: pluginsdk.MountProtocolMount,
 		},
 	}
@@ -446,11 +449,103 @@ func (p *CFSTPlugin) Init(ctx context.Context, host *pluginsdk.HostClient, req p
 		}
 	}
 
+	// Priority guarantee for Docker-internal /etc/hosts:
+	// when a container restarts/recreates without an external bind-mounted hosts file,
+	// Docker resets /etc/hosts; automatically reconcile saved preferred IPs on startup.
+	p.scheduleStartupHostsReconcile()
+
 	return &pluginsdk.InitResponse{
 		OK:       true,
 		Enabled:  cfg.Enabled,
 		CronJobs: p.activeCronJobs(),
 	}, nil
+}
+
+func (p *CFSTPlugin) scheduleStartupHostsReconcile() {
+	p.mu.RLock()
+	cfg := p.cfg
+	bgCtx := p.bgCtx
+	p.mu.RUnlock()
+
+	if !cfg.Enabled || !cfg.AutoUpdateHosts || bgCtx == nil {
+		return
+	}
+	v4, v6 := EffectiveApplyIPs(cfg.IPMode, cfg.CurrentIPv4, cfg.CurrentIPv6)
+	if v4 == "" && v6 == "" {
+		return
+	}
+	if len(cfg.SelectedSiteIDs) == 0 && len(cfg.SelectedSiteDomains) == 0 && len(cfg.ExtraDomains) == 0 {
+		return
+	}
+
+	p.bgWG.Add(1)
+	go func() {
+		defer p.bgWG.Done()
+		select {
+		case <-bgCtx.Done():
+			return
+		case <-time.After(1500 * time.Millisecond):
+		}
+		p.reconcileDockerHostsOnce(bgCtx)
+	}()
+}
+
+// reconcileDockerHostsOnce re-applies persisted preferred IPs into /etc/hosts when writable and out of sync
+// (e.g. after Docker container restart/recreate resets container-internal /etc/hosts).
+func (p *CFSTPlugin) reconcileDockerHostsOnce(ctx context.Context) bool {
+	p.mu.RLock()
+	cfg := p.cfg
+	dataDir := p.dataDir
+	lastApplied := p.lastAppliedAt
+	p.mu.RUnlock()
+
+	if !cfg.Enabled || !cfg.AutoUpdateHosts {
+		return false
+	}
+	v4, v6 := EffectiveApplyIPs(cfg.IPMode, cfg.CurrentIPv4, cfg.CurrentIPv6)
+	if v4 == "" && v6 == "" {
+		return false
+	}
+	domains := p.resolveTargetDomains(ctx, false)
+	if len(domains) == 0 {
+		return false
+	}
+	hostsStatus, _, _ := InspectHosts(cfg.HostsPath, dataDir, cfg.IPMode, cfg.CurrentIPv4, cfg.CurrentIPv6, domains, lastApplied)
+	if !hostsStatus.Writable || hostsStatus.InSync {
+		return false
+	}
+	appliedAt, err := ApplyManagedHosts(cfg.HostsPath, dataDir, cfg.IPMode, cfg.CurrentIPv4, cfg.CurrentIPv6, domains)
+	if err != nil {
+		p.log("WARN", "启动自检回写容器 Hosts 失败: "+err.Error())
+		return false
+	}
+	p.setLastAppliedAt(ctx, appliedAt)
+	p.log("INFO", fmt.Sprintf("启动自检：检测到 %s 托管区块缺失或已重置，已自动回写优选 IP 至 %d 个域名 (ipv4=%s ipv6=%s)", hostsStatus.Path, len(domains), v4, v6))
+	return true
+}
+
+func (p *CFSTPlugin) resolveProxy(ctx context.Context) ResolvedProxy {
+	p.mu.RLock()
+	hostClient := p.host
+	ghFallback := p.cfg.DownloadGitHubProxy
+	proxyFallback := p.cfg.DownloadProxyHost
+	p.mu.RUnlock()
+	return ResolveProxyWithFallback(ctx, hostClient, ghFallback, proxyFallback)
+}
+
+func (p *CFSTPlugin) allSecretValues() []string {
+	secrets := envProxySecrets()
+	p.mu.RLock()
+	gh := strings.TrimSpace(p.cfg.DownloadGitHubProxy)
+	ph := strings.TrimSpace(p.cfg.DownloadProxyHost)
+	p.mu.RUnlock()
+	if gh != "" {
+		secrets = append(secrets, gh)
+	}
+	if ph != "" {
+		secrets = append(secrets, ph)
+	}
+	return secrets
 }
 
 // Stop cancels any active speedtest or binary download cleanly and waits for goroutines.
@@ -525,11 +620,10 @@ func (p *CFSTPlugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) 
 	resV4 := append([]SpeedResult(nil), p.resultsV4...)
 	resV6 := append([]SpeedResult(nil), p.resultsV6...)
 	lastApplied := p.lastAppliedAt
-	hostClient := p.host
 	p.mu.RUnlock()
 
 	bin := InspectBinary(dataDir, binMeta, asset)
-	rp := ResolveProxy(ctx, hostClient)
+	rp := p.resolveProxy(ctx)
 	active := buildActiveIPSnapshot(cfg, resV4, resV6)
 	domains := p.resolveTargetDomains(ctx, false)
 	hostsStatus, _, _ := InspectHosts(cfg.HostsPath, dataDir, cfg.IPMode, cfg.CurrentIPv4, cfg.CurrentIPv6, domains, lastApplied)
@@ -816,7 +910,7 @@ func (p *CFSTPlugin) ensureBinaryInstalled(ctx context.Context, action, pinnedVe
 	dlBase := p.downloadBaseURL
 	p.mu.RUnlock()
 
-	rp := ResolveProxy(ctx, hostClient)
+	rp := p.resolveProxy(ctx)
 	binPath, _ := FindInstalledCFSTBinary(dataDir, asset)
 	existingInstalled := binPath != ""
 
@@ -837,9 +931,10 @@ func (p *CFSTPlugin) ensureBinaryInstalled(ctx context.Context, action, pinnedVe
 			meta.LatestVersion = targetVer
 			p.log("INFO", fmt.Sprintf("检测到 CFST 最新版本 %s (route=%s)", targetVer, route))
 		} else if err != nil {
-			p.log("WARN", "检查 CFST 最新版本失败，准备降级处理: "+SanitizeText(err.Error(), rp.EffectiveProxyHost, rp.EffectiveGitHubProxy))
+			cleanErr := SanitizeText(err.Error(), rp.EffectiveProxyHost, rp.EffectiveGitHubProxy, rp.EffectiveGitHubToken)
+			p.log("WARN", "检查 CFST 最新版本失败，准备降级处理: "+cleanErr)
 			if action == "check" {
-				meta.LastError = SanitizeText(err.Error(), rp.EffectiveProxyHost, rp.EffectiveGitHubProxy)
+				meta.LastError = cleanErr
 				p.saveBinaryMeta(ctx, meta)
 				return InspectBinary(dataDir, meta, asset), err
 			}
@@ -895,7 +990,7 @@ func (p *CFSTPlugin) ensureBinaryInstalled(ctx context.Context, action, pinnedVe
 
 	routeUsed, shaVerified, err := DownloadArchiveWithFallback(ctx, rp, assetURL, tmpArchive, expectedDigest)
 	if err != nil {
-		cleanErr := SanitizeText(err.Error(), rp.EffectiveProxyHost, rp.EffectiveGitHubProxy)
+		cleanErr := SanitizeText(err.Error(), rp.EffectiveProxyHost, rp.EffectiveGitHubProxy, rp.EffectiveGitHubToken)
 		meta.LastError = cleanErr
 		p.saveBinaryMeta(ctx, meta)
 		p.log("ERROR", "下载 CFST 失败: "+cleanErr)
@@ -992,7 +1087,7 @@ func (p *CFSTPlugin) runSpeedtestBody(ctx context.Context, runID string, opts Sp
 	}
 
 	recordFailure := func(status, phase, label, msg string) error {
-		cleanMsg := SanitizeText(msg, envProxySecrets()...)
+		cleanMsg := SanitizeText(msg, p.allSecretValues()...)
 		entry := RunHistoryEntry{
 			ID:         runID,
 			StartedAt:  started.Format("2006-01-02 15:04:05"),
@@ -1031,7 +1126,7 @@ func (p *CFSTPlugin) runSpeedtestBody(ctx context.Context, runID string, opts Sp
 	var bestLat, bestSpeed float64
 
 	runPass := func(family, ipFileName, phase, phaseLabel string) ([]SpeedResult, error) {
-		ipFile := filepath.Join(dataDir, ipFileName)
+		ipFile := ResolveIPListFile(dataDir, binStatus.BinaryPath, ipFileName)
 		if CountNonEmptyIPFileLines(ipFile) == 0 {
 			return nil, fmt.Errorf("未找到有效的 %s 测速 IP 列表文件，请重新安装 CFST", ipFileName)
 		}
@@ -1293,7 +1388,7 @@ func (p *CFSTPlugin) log(level, msg string, secrets ...string) {
 	if p.logs == nil {
 		return
 	}
-	allSecrets := append(envProxySecrets(), secrets...)
+	allSecrets := append(p.allSecretValues(), secrets...)
 	p.logs.Append(level, msg, allSecrets...)
 }
 
@@ -1552,6 +1647,8 @@ func configToMap(cfg PluginConfig) map[string]any {
 		"all_ip":                cfg.AllIP,
 		"timeout_seconds":       cfg.TimeoutSeconds,
 		"additional_args":       cfg.AdditionalArgs,
+		"download_github_proxy": cfg.DownloadGitHubProxy,
+		"download_proxy_host":   cfg.DownloadProxyHost,
 	}
 }
 
@@ -1649,6 +1746,16 @@ func parseConfigMap(raw map[string]any, base PluginConfig) PluginConfig {
 	}
 	if v, ok := raw["additional_args"]; ok {
 		out.AdditionalArgs = strings.TrimSpace(toStringAny(v))
+	}
+	if v, ok := raw["download_github_proxy"]; ok {
+		out.DownloadGitHubProxy = strings.TrimRight(strings.TrimSpace(toStringAny(v)), "/")
+	} else if v, ok := raw["github_proxy"]; ok {
+		out.DownloadGitHubProxy = strings.TrimRight(strings.TrimSpace(toStringAny(v)), "/")
+	}
+	if v, ok := raw["download_proxy_host"]; ok {
+		out.DownloadProxyHost = strings.TrimSpace(toStringAny(v))
+	} else if v, ok := raw["proxy_host"]; ok {
+		out.DownloadProxyHost = strings.TrimSpace(toStringAny(v))
 	}
 	if out.Cron == "" {
 		out.Cron = defaultCronExpr

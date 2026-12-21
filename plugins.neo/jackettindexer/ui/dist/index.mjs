@@ -64,8 +64,14 @@ function downloadTextFile(filename, content) {
   const a = document.createElement('a')
   a.href = url
   a.download = filename
-  a.click()
-  URL.revokeObjectURL(url)
+  a.style.display = 'none'
+  document.body.appendChild(a)
+  try {
+    a.click()
+  } finally {
+    document.body.removeChild(a)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
 }
 
 function createShadowBridge(ctx) {
@@ -94,7 +100,15 @@ function createShadowBridge(ctx) {
         headers,
         body,
       })
-      const payload = await res.json().catch(() => ({}))
+      const text = await res.text().catch(() => '')
+      let payload = {}
+      if (text) {
+        try {
+          payload = JSON.parse(text)
+        } catch {
+          payload = { raw: text }
+        }
+      }
       if (!res.ok) {
         throw new Error(payload?.message || payload?.detail || `HTTP ${res.status}`)
       }
@@ -1021,6 +1035,19 @@ function renderWorkbench(container, bridge) {
         bridge.toast(ok ? 'success' : 'info', ok ? '已复制 manifest.json' : '当前沙箱受限，请在下方代码框中手动全选复制')
       } else if (act === 'dl-manifest') {
         downloadTextFile('manifest.json', state.exportData.manifest_json)
+      }
+    },
+    { signal },
+  )
+
+  window.addEventListener(
+    'keydown',
+    ev => {
+      if (ev.key !== 'Escape') return
+      if (state.exportModalOpen || state.rssModalOpen) {
+        state.exportModalOpen = false
+        state.rssModalOpen = false
+        renderModals()
       }
     },
     { signal },

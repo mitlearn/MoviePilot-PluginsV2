@@ -67,6 +67,7 @@ function triggerLabel(t) {
 
 function sourceLabel(src) {
   if (src === 'env') return '系统环境'
+  if (src === 'plugin_fallback') return '插件兜底'
   if (src === 'neo_host' || src === 'neo') return 'Neo 全局'
   return ''
 }
@@ -171,15 +172,25 @@ function createShadowBridge(ctx) {
         headers,
         body,
       })
-      const payload = await res.json().catch(() => ({}))
+      const text = await res.text().catch(() => '')
+      let payload = {}
+      if (text) {
+        try {
+          payload = JSON.parse(text)
+        } catch {
+          payload = { raw: text }
+        }
+      }
       if (!res.ok) {
         throw makeBridgeError(payload?.message || payload?.detail || `HTTP ${res.status}`, res.status, payload)
       }
       return payload
     },
     toast(kind, msg) {
+      const text = String(msg || '').trim()
+      if (!text) return
       const fn = ctx?.toast?.[kind] || ctx?.toast?.info
-      if (typeof fn === 'function') fn(msg)
+      if (typeof fn === 'function') fn(text)
     },
   }
 }
@@ -220,7 +231,7 @@ function renderWorkbench(container, bridge) {
       proxy: { mode: 'auto', neo_host_proxy_enabled: false, effective_github_proxy: '', github_proxy_source: '', effective_proxy_host_masked: '', proxy_host_source: '', api_route_summary: '直连 GitHub API', download_route_summary: '直连 GitHub' },
       active: { primary_ip: '', ipv4: '', ipv6: '', ipv4_metrics: null, ipv6_metrics: null },
       targets: { selected_site_count: 0, extra_domain_count: 0, resolved_domains: [], orphaned_site_ids: [], orphaned_domains: [] },
-      hosts: { path: '/etc/hosts', writable: true, error: '', managed_active: false, in_sync: true, mapped_domain_count: 0, target_domain_count: 0, managed_block_preview: '', current_managed_block: '', docker_extra_hosts: [], entries: [], last_applied_at: '', has_backup: false },
+      hosts: { path: '/etc/hosts', writable: true, error: '', in_docker: false, external_hosts_mounted: false, scope_note: '', managed_active: false, in_sync: true, mapped_domain_count: 0, target_domain_count: 0, managed_block_preview: '', current_managed_block: '', docker_extra_hosts: [], entries: [], last_applied_at: '', has_backup: false },
       last_run: null,
       results_v4: [],
       results_v6: [],
@@ -265,8 +276,11 @@ function renderWorkbench(container, bridge) {
       all_ip: false,
       timeout_seconds: 180,
       additional_args: '',
+      download_github_proxy: '',
+      download_proxy_host: '',
     },
     configFeedback: null,
+    dlFallbackAutoOpened: false,
     confirmModal: null,
     fallbackModal: null,
   }
@@ -593,6 +607,30 @@ function renderWorkbench(container, bridge) {
 
         <div class="neo-well neo-well-compact" data-el="cfg-proxy-diag"></div>
 
+        <details class="neo-details" data-el="cfg-dl-fallback-details">
+          <summary class="neo-details-summary">
+            <span>CFST 下载加速兜底（可选 · 仅用于下载压缩包）</span>
+            <span class="neo-badge" data-el="cfg-dl-fallback-badge">默认留空</span>
+          </summary>
+          <div class="neo-details-body">
+            <p class="neo-sec-desc">
+              Neo 宿主会隔离插件子进程环境变量且 <span class="neo-mono">/host/v1/net/fetch</span> 仅支持文本 JSON，无法透传二进制压缩包。若直连下载 GitHub 压缩包超时，可在此填写加速前缀或代理地址；留空时保持直连。测速进程始终强制清除代理并直连 Cloudflare。
+            </p>
+            <div class="neo-form-grid">
+              <div class="neo-field-group">
+                <label class="neo-label">GitHub 下载加速前缀（可选）</label>
+                <input type="text" class="neo-input neo-mono" data-el="cfg-dl-gh-proxy" placeholder="例如 https://gh-proxy.com/" />
+                <span class="neo-help">仅拼接到 GitHub Release 下载 URL，不向镜像站发送任何 Token</span>
+              </div>
+              <div class="neo-field-group">
+                <label class="neo-label">下载代理地址（可选）</label>
+                <input type="text" class="neo-input neo-mono" data-el="cfg-dl-proxy-host" placeholder="例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891" />
+                <span class="neo-help">支持 http/https/socks5/socks5h；凭据自动脱敏存储，留空保存可清除</span>
+              </div>
+            </div>
+          </div>
+        </details>
+
         <div data-el="cfg-feedback"></div>
 
         <div class="neo-actions">
@@ -682,6 +720,10 @@ function renderWorkbench(container, bridge) {
   const cfgColoEl = q('cfg-colo')
   const cfgExtraArgsEl = q('cfg-extra-args')
   const cfgProxyDiagEl = q('cfg-proxy-diag')
+  const cfgDlFallbackDetailsEl = q('cfg-dl-fallback-details')
+  const cfgDlFallbackBadgeEl = q('cfg-dl-fallback-badge')
+  const cfgDlGhProxyEl = q('cfg-dl-gh-proxy')
+  const cfgDlProxyHostEl = q('cfg-dl-proxy-host')
   const cfgHostsPathEl = q('cfg-hosts-path')
   const cfgFeedbackEl = q('cfg-feedback')
   const btnResetParams = q('btn-reset-params')
@@ -892,9 +934,17 @@ function renderWorkbench(container, bridge) {
     }
 
     const routeTxt = p.download_route_summary || (p.neo_host_proxy_enabled ? 'Neo 代理' : '直连 GitHub')
-    const hasProxy = Boolean(p.effective_github_proxy || p.effective_proxy_host_masked || p.neo_host_proxy_enabled)
-    proxyPillEl.className = hasProxy ? 'neo-pill neo-pill-info' : 'neo-pill'
-    proxyPillEl.textContent = `代理：${routeTxt}`
+    const hasDownloadProxy = Boolean(p.effective_github_proxy || p.effective_proxy_host_masked)
+    if (hasDownloadProxy) {
+      proxyPillEl.className = 'neo-pill neo-pill-info'
+      proxyPillEl.textContent = `下载：${routeTxt}`
+    } else if (p.neo_host_proxy_enabled) {
+      proxyPillEl.className = 'neo-pill neo-pill-warn'
+      proxyPillEl.textContent = 'API 经 Neo · 下载直连'
+    } else {
+      proxyPillEl.className = 'neo-pill'
+      proxyPillEl.textContent = '代理：直连 GitHub'
+    }
     proxyPillEl.title = `API: ${p.api_route_summary || '直连'} | 下载: ${routeTxt}`
 
     if (a.primary_ip) {
@@ -940,9 +990,14 @@ function renderWorkbench(container, bridge) {
             <div class="neo-banner-main">
               <span>尚未检测到 <span class="neo-mono">cfst</span> 二进制文件（架构 <span class="neo-mono">${escHtml(b.os_arch || 'linux/amd64')}</span>）。下载路径：<strong>${escHtml(routeTxt)}</strong>（自动校验 SHA-256）。${dirHint}${errHint}</span>
             </div>
-            <button type="button" class="neo-btn neo-btn-sm neo-btn-primary" data-banner-act="download" ${state.updatingBinary ? 'disabled' : ''}>
-              立即下载 CFST
-            </button>
+            <div class="neo-actions">
+              <button type="button" class="neo-btn neo-btn-sm neo-btn-primary" data-banner-act="download" ${state.updatingBinary ? 'disabled' : ''}>
+                立即下载 CFST
+              </button>
+              <button type="button" class="neo-btn neo-btn-sm" data-banner-act="config-proxy">
+                配置下载加速
+              </button>
+            </div>
           </div>
         </div>
       `)
@@ -1163,6 +1218,8 @@ function renderWorkbench(container, bridge) {
 
     tabSitesCountEl.textContent = String(resolved.length)
 
+    const isDockerInternal = Boolean(h.in_docker && !h.external_hosts_mounted)
+    const targetPrefix = isDockerInternal ? 'Docker 容器内部 Hosts 文件' : '目标 Hosts 文件'
     let diagTone = 'info'
     let diagHtml = ''
     if (!h.writable) {
@@ -1170,7 +1227,7 @@ function renderWorkbench(container, bridge) {
       diagHtml = `
         <div class="neo-banner-row">
           <div class="neo-banner-main">
-            目标 Hosts 文件 <span class="neo-mono">${escHtml(h.path || '/etc/hosts')}</span> 当前不可写（${escHtml(h.error || '权限不足或容器只读挂载')}）。请检查容器挂载权限，或点击右侧复制 Hosts / Docker extra_hosts 片段。
+            ${targetPrefix} <span class="neo-mono">${escHtml(h.path || '/etc/hosts')}</span> 当前不可写（${escHtml(h.error || '权限不足或容器只读挂载')}）。请检查容器挂载权限，或点击右侧复制 Hosts / Docker extra_hosts 片段。
           </div>
           <button type="button" class="neo-btn neo-btn-sm neo-btn-tonal" data-diag-act="fallback">复制 Hosts / Docker 指引</button>
         </div>
@@ -1180,16 +1237,32 @@ function renderWorkbench(container, bridge) {
       diagHtml = '当前有未保存的站点/域名绑定变更，请点击下方「保存站点绑定」、「仅重放当前最优 IP 到 Hosts」或「立即测速并更新 Hosts」。'
     } else if (!h.in_sync) {
       diagTone = 'warn'
-      diagHtml = `目标 Hosts 文件 <span class="neo-mono">${escHtml(h.path || '/etc/hosts')}</span> 与当前优选 IP 或勾选站点存在差异，建议点击「仅重放当前最优 IP 到 Hosts」立即同步。`
+      diagHtml = `${targetPrefix} <span class="neo-mono">${escHtml(h.path || '/etc/hosts')}</span> 与当前优选 IP 或勾选站点存在差异，建议点击「仅重放当前最优 IP 到 Hosts」立即同步。`
     } else if (h.managed_active) {
       diagTone = 'ok'
       const ts = h.last_applied_at ? ` · 上次写入 ${escHtml(fmtTime(h.last_applied_at))}` : ''
-      diagHtml = `目标 Hosts 文件 <span class="neo-mono">${escHtml(h.path || '/etc/hosts')}</span> 可写且已同步 · 当前托管 ${escHtml(h.mapped_domain_count ?? 0)} 个域名${ts}。`
+      const restartHint = isDockerInternal ? '（容器重启后启动自动回写）' : ''
+      diagHtml = `${targetPrefix} <span class="neo-mono">${escHtml(h.path || '/etc/hosts')}</span> 可写且已同步${restartHint} · 当前托管 ${escHtml(h.mapped_domain_count ?? 0)} 个域名${ts}。`
     } else {
       diagTone = 'info'
-      diagHtml = `目标 Hosts 文件 <span class="neo-mono">${escHtml(h.path || '/etc/hosts')}</span> 可写 · 尚未写入托管区块。勾选需要加速的站点即可一键生成映射。`
+      diagHtml = `${targetPrefix} <span class="neo-mono">${escHtml(h.path || '/etc/hosts')}</span> 可写 · 尚未写入托管区块。勾选需要加速的站点即可一键生成映射。`
     }
-    hostsDiagEl.innerHTML = `<div class="neo-inline-note" data-tone="${diagTone}">${diagHtml}</div>`
+
+    const diagBlocks = [`<div class="neo-inline-note" data-tone="${diagTone}">${diagHtml}</div>`]
+    if (h.writable && isDockerInternal) {
+      const noteText = h.scope_note || '当前运行于 Docker 容器内且未挂载外部宿主机 hosts：优选 IP 优先写入容器内部 /etc/hosts 立即对 MoviePilot 生效（容器重启后插件启动将自动回写）；如需同步至宿主机或其他容器，请挂载宿主机 hosts 或使用 Docker extra_hosts。'
+      diagBlocks.push(`
+        <div class="neo-inline-note" data-tone="info">
+          <div class="neo-banner-row">
+            <div class="neo-banner-main">${escHtml(noteText)}</div>
+            <button type="button" class="neo-btn neo-btn-sm" data-diag-act="docker-guide">Docker extra_hosts 指引</button>
+          </div>
+        </div>
+      `)
+    } else if (h.writable && h.in_docker && h.external_hosts_mounted && h.scope_note) {
+      diagBlocks.push(`<div class="neo-inline-note" data-tone="ok">${escHtml(h.scope_note)}</div>`)
+    }
+    hostsDiagEl.innerHTML = `<div class="neo-stack" style="gap:8px">${diagBlocks.join('')}</div>`
 
     const notices = []
     if (sd.site_source_ok === false) {
@@ -1325,9 +1398,15 @@ function renderWorkbench(container, bridge) {
       </div>
       <div class="neo-kv-line">
         <span class="neo-kv-key">默认策略</span>
-        <span class="neo-kv-val">下载代理与 CFST 核心已默认自动跟随 Neo 系统配置，测速子进程自动直连</span>
+        <span class="neo-kv-val">优先使用系统环境变量，可选填写下方下载加速兜底；测速子进程始终强制直连</span>
       </div>
     `
+
+    updateDlFallbackBadge()
+    if (!state.dlFallbackAutoOpened && (hasDlFallbackConfigured() || state.statusData.binary?.error)) {
+      cfgDlFallbackDetailsEl.open = true
+      state.dlFallbackAutoOpened = true
+    }
 
     const running = isTaskRunning()
     btnSaveCfg.disabled = state.savingConfig
@@ -1365,6 +1444,18 @@ function renderWorkbench(container, bridge) {
     cfgColoEl.value = f.cf_colo
     cfgExtraArgsEl.value = f.additional_args
     cfgHostsPathEl.value = f.hosts_path
+    cfgDlGhProxyEl.value = f.download_github_proxy
+    cfgDlProxyHostEl.value = f.download_proxy_host
+  }
+
+  function hasDlFallbackConfigured() {
+    return Boolean(String(state.form.download_github_proxy || '').trim() || String(state.form.download_proxy_host || '').trim())
+  }
+
+  function updateDlFallbackBadge() {
+    const hasDlFallback = hasDlFallbackConfigured()
+    cfgDlFallbackBadgeEl.textContent = hasDlFallback ? '已配置兜底' : '默认留空'
+    cfgDlFallbackBadgeEl.className = hasDlFallback ? 'neo-badge neo-badge-info' : 'neo-badge'
   }
 
   function renderModals() {
@@ -1538,6 +1629,8 @@ function renderWorkbench(container, bridge) {
         all_ip: Boolean(c.all_ip),
         timeout_seconds: Number(c.timeout_seconds ?? 180),
         additional_args: String(c.additional_args || ''),
+        download_github_proxy: String(c.download_github_proxy || ''),
+        download_proxy_host: String(c.download_proxy_host || ''),
       }
       syncFormInputsFromState()
       renderConfigDynamic()
@@ -1783,6 +1876,8 @@ function renderWorkbench(container, bridge) {
         all_ip: state.form.all_ip,
         timeout_seconds: Number(state.form.timeout_seconds),
         additional_args: String(state.form.additional_args || '').trim(),
+        download_github_proxy: String(state.form.download_github_proxy || '').trim(),
+        download_proxy_host: String(state.form.download_proxy_host || '').trim(),
       }
 
       const res = await bridge.fetchJSON('/config', { method: 'POST', body: payload })
@@ -1843,7 +1938,10 @@ function renderWorkbench(container, bridge) {
       const act = btn.getAttribute('data-banner-act')
       if (act === 'cancel') void cancelTask()
       else if (act === 'download') void updateBinary()
-      else if (act === 'dismiss-err') {
+      else if (act === 'config-proxy') {
+        cfgDlFallbackDetailsEl.open = true
+        switchTab('config')
+      } else if (act === 'dismiss-err') {
         state.dismissedTaskError = state.statusData.task?.last_error || ''
         renderHeaderAndKPI()
       }
@@ -1866,8 +1964,11 @@ function renderWorkbench(container, bridge) {
   hostsDiagEl.addEventListener(
     'click',
     ev => {
-      const btn = ev.target instanceof Element ? ev.target.closest('[data-diag-act="fallback"]') : null
-      if (btn) openHostsFallbackModal('Hosts 只读环境 · 手动配置指引', state.statusData.hosts?.error || '')
+      const btn = ev.target instanceof Element ? ev.target.closest('[data-diag-act]') : null
+      if (!btn) return
+      const act = btn.getAttribute('data-diag-act')
+      if (act === 'fallback') openHostsFallbackModal('Hosts 只读环境 · 手动配置指引', state.statusData.hosts?.error || '')
+      else if (act === 'docker-guide') openHostsFallbackModal('Docker 外部 Hosts / extra_hosts 参考', state.statusData.hosts?.scope_note || '')
     },
     { signal },
   )
@@ -2013,6 +2114,8 @@ function renderWorkbench(container, bridge) {
   cfgColoEl.addEventListener('input', () => { state.form.cf_colo = cfgColoEl.value }, { signal })
   cfgExtraArgsEl.addEventListener('input', () => { state.form.additional_args = cfgExtraArgsEl.value }, { signal })
   cfgHostsPathEl.addEventListener('input', () => { state.form.hosts_path = cfgHostsPathEl.value }, { signal })
+  cfgDlGhProxyEl.addEventListener('input', () => { state.form.download_github_proxy = cfgDlGhProxyEl.value; updateDlFallbackBadge() }, { signal })
+  cfgDlProxyHostEl.addEventListener('input', () => { state.form.download_proxy_host = cfgDlProxyHostEl.value; updateDlFallbackBadge() }, { signal })
 
   btnResetParams.addEventListener(
     'click',
@@ -2070,6 +2173,19 @@ function renderWorkbench(container, bridge) {
       } else if (act === 'copy-docker-modal' && state.fallbackModal) {
         const ok = await copyText(formatDockerYaml(state.fallbackModal.dockerLines))
         bridge.toast(ok ? 'success' : 'info', ok ? '已复制 Docker extra_hosts' : '当前沙箱受限，请在代码框中手动全选复制')
+      }
+    },
+    { signal },
+  )
+
+  window.addEventListener(
+    'keydown',
+    ev => {
+      if (ev.key !== 'Escape') return
+      if (state.confirmModal || state.fallbackModal) {
+        state.confirmModal = null
+        state.fallbackModal = null
+        renderModals()
       }
     },
     { signal },

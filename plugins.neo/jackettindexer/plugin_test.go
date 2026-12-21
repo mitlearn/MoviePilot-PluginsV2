@@ -25,11 +25,20 @@ func TestJackettManifestValidation(t *testing.T) {
 	if len(m.SidebarNav) != 0 {
 		t.Fatalf("expected no sidebar_nav, got %d", len(m.SidebarNav))
 	}
+	if len(m.Permissions) != 8 {
+		t.Fatalf("expected 8 permissions, got %d (%v)", len(m.Permissions), m.Permissions)
+	}
 	if !m.HTTPProxy.Enabled || len(m.HTTPProxy.Routes) != 8 {
 		t.Fatalf("unexpected http_proxy config: %+v", m.HTTPProxy)
 	}
+	if m.HTTPProxy.Routes[0].Prefix != "/ping" || m.HTTPProxy.Routes[0].MinRole != "user" {
+		t.Fatalf("first route must be /ping (min_role=user): %+v", m.HTTPProxy.Routes[0])
+	}
 	if len(m.MCPTools) != 2 || len(m.WorkflowActions) != 2 || len(m.Exports) != 3 {
 		t.Fatalf("unexpected extensions: mcp=%d wf=%d exports=%d", len(m.MCPTools), len(m.WorkflowActions), len(m.Exports))
+	}
+	if m.UI.Mode != pluginsdk.RenderModeHybrid {
+		t.Fatalf("expected hybrid UI mode, got %s", m.UI.Mode)
 	}
 	if m.UI.IframeEntry != "ui/panel.html" || strings.HasSuffix(strings.ToLower(m.UI.IframeEntry), "/index.html") {
 		t.Fatalf("expected non-index.html iframe_entry (ui/panel.html) to avoid http.ServeFile 301 redirect, got %q", m.UI.IframeEntry)
@@ -305,5 +314,20 @@ func TestJackettOverlayExportAndPluginActions(t *testing.T) {
 	})
 	if !strings.Contains(string(mcpList.Body), `"count":1`) {
 		t.Fatalf("/mcp/list_indexers failed: %s", string(mcpList.Body))
+	}
+
+	// Test ServeProxyHTTP /ping
+	rec := httptest.NewRecorder()
+	httpReq := httptest.NewRequest(http.MethodGet, "/ping", nil)
+	httpReq.Header.Set(pluginsdk.HeaderRole, "user")
+	p.ServeProxyHTTP(rec, httpReq)
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "pong") {
+		t.Fatalf("ServeProxyHTTP /ping failed: code=%d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// Test UISchema
+	schema, err := p.UISchema(ctx)
+	if err != nil || schema.RenderMode != pluginsdk.RenderModeHybrid || len(schema.KPIs) != 4 {
+		t.Fatalf("unexpected UISchema: err=%v schema=%+v", err, schema)
 	}
 }

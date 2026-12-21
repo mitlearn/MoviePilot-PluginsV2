@@ -145,6 +145,7 @@ func TestGitHubProxyFormatAndEnvStripping(t *testing.T) {
 		"https_proxy=http://127.0.0.1:7890",
 		"ALL_PROXY=socks5://127.0.0.1:7891",
 		"PROXY_HOST=http://127.0.0.1:7890",
+		"GITHUB_PROXY=https://user:secret@gh.example",
 		"GITHUB_TOKEN=ghp_supersecret1234567890",
 		"GITHUB_KEY=ghp_anothersecret1234567890",
 		"HOME=/root",
@@ -201,6 +202,7 @@ func TestGitHubTokenAuthFallbackAndZeroMirrorLeak(t *testing.T) {
 	defer authSrv.Close()
 
 	rel, route, err := FetchLatestCFSTRelease(context.Background(), nil, rp, authSrv.URL)
+	authSrv.Close()
 	if err != nil {
 		t.Fatalf("authenticated FetchLatestCFSTRelease failed: %v", err)
 	}
@@ -222,6 +224,7 @@ func TestGitHubTokenAuthFallbackAndZeroMirrorLeak(t *testing.T) {
 	defer fallbackSrv.Close()
 
 	rel2, route2, err2 := FetchLatestCFSTRelease(context.Background(), nil, rp, fallbackSrv.URL)
+	fallbackSrv.Close()
 	if err2 != nil || rel2.TagName != "v2.3.5" || route2 != "direct" || fallbackCalls != 2 {
 		t.Fatalf("expected 401 -> anonymous fallback, got rel=%+v route=%q calls=%d err=%v", rel2, route2, fallbackCalls, err2)
 	}
@@ -243,6 +246,7 @@ func TestGitHubTokenAuthFallbackAndZeroMirrorLeak(t *testing.T) {
 	rpMirror := rp
 	rpMirror.EffectiveGitHubProxy = mirrorSrv.URL
 	rel3, route3, err3 := FetchLatestCFSTRelease(context.Background(), nil, rpMirror, failDirectSrv.URL)
+	mirrorSrv.Close()
 	if err3 != nil || rel3.TagName != "v2.3.5" || route3 != "github_proxy" {
 		t.Fatalf("mirror fallback failed: rel=%+v route=%q err=%v", rel3, route3, err3)
 	}
@@ -734,6 +738,236 @@ func TestPluginEndToEndRoutesSecurityAndSpeedtest(t *testing.T) {
 	}
 	if err := p.Stop(ctx); err != nil {
 		t.Fatalf("Stop failed: %v", err)
+	}
+}
+
+func TestDownloadProxyFallbackAndHTTP11Transport(t *testing.T) {
+	for _, k := range []string{
+		"GITHUB_PROXY", "MP_GITHUB_PROXY",
+		"PROXY_HOST", "MP_PROXY_HOST",
+		"HTTPS_PROXY", "https_proxy",
+		"HTTP_PROXY", "http_proxy",
+		"ALL_PROXY", "all_proxy",
+	} {
+		t.Setenv(k, "")
+	}
+
+	// 1. ValidateProxyURL accepts http/https/socks5/socks5h and rejects unsupported schemes
+	for _, okURL := range []string{"http://127.0.0.1:7890", "https://proxy.local:8443", "socks5://127.0.0.1:7891", "socks5h://u:p@127.0.0.1:1080"} {
+		if msg := ValidateProxyURL(okURL); msg != "" {
+			t.Fatalf("expected valid proxy URL %q, got error %q", okURL, msg)
+		}
+	}
+	for _, badURL := range []string{"ftp://127.0.0.1:21", "127.0.0.1:7890", "http://"} {
+		if msg := ValidateProxyURL(badURL); msg == "" {
+			t.Fatalf("expected invalid proxy URL %q to be rejected", badURL)
+		}
+	}
+
+	// 2. BuildHTTPClient disables HTTP/2 to avoid http2 header timeout stalls
+	cli, err := BuildHTTPClient("http://127.0.0.1:7890", 30*time.Second)
+	if err != nil {
+		t.Fatalf("BuildHTTPClient failed: %v", err)
+	}
+	tr, ok := cli.Transport.(*http.Transport)
+	if !ok || tr.ForceAttemptHTTP2 || tr.TLSNextProto == nil {
+		t.Fatalf("expected HTTP/1.1 transport with non-nil TLSNextProto, got %+v", tr)
+	}
+
+	// 3. Plugin fallback applies when env vars are stripped (Neo subprocess behavior)
+	rp := ResolveProxyWithFallback(context.Background(), nil, "https://gh-proxy.com/", "socks5://alice:dlSecret99@127.0.0.1:7891")
+	if rp.Diagnostics.GitHubProxySource != "plugin_fallback" || rp.Diagnostics.EffectiveGitHubProxy != "https://gh-proxy.com" {
+		t.Fatalf("unexpected fallback github_proxy: %+v", rp.Diagnostics)
+	}
+	if rp.Diagnostics.ProxyHostSource != "plugin_fallback" || rp.Diagnostics.EffectiveProxyHostMasked != "socks5://***:***@127.0.0.1:7891" {
+		t.Fatalf("unexpected fallback proxy_host: %+v", rp.Diagnostics)
+	}
+	if strings.Contains(rp.Diagnostics.DownloadRouteSummary, "dlSecret99") {
+		t.Fatalf("fallback proxy password leaked in DownloadRouteSummary: %s", rp.Diagnostics.DownloadRouteSummary)
+	}
+
+	// 4. System env still takes precedence over plugin fallback when present
+	t.Setenv("GITHUB_PROXY", "https://env-mirror.example/")
+	rpEnv := ResolveProxyWithFallback(context.Background(), nil, "https://gh-proxy.com/", "")
+	if rpEnv.Diagnostics.GitHubProxySource != "env" || rpEnv.Diagnostics.EffectiveGitHubProxy != "https://env-mirror.example" {
+		t.Fatalf("expected env GITHUB_PROXY to override plugin fallback, got %+v", rpEnv.Diagnostics)
+	}
+	t.Setenv("GITHUB_PROXY", "")
+
+	// 5. /config endpoint persists, masks, preserves masked values, and clears fallback proxy settings
+	dataDir := t.TempDir()
+	p := NewCFSTPlugin()
+	p.mu.Lock()
+	p.dataDir = dataDir
+	p.cfg.HostsPath = filepath.Join(dataDir, "hosts")
+	p.mu.Unlock()
+
+	saveResp := p.HandleAction(context.Background(), &pluginsdk.ActionRequest{
+		Method: http.MethodPost,
+		Action: "/config",
+		Body:   []byte(`{"download_github_proxy":"https://gh-proxy.com/","download_proxy_host":"http://bob:verySecret42@127.0.0.1:7890"}`),
+		Role:   "admin",
+	})
+	if !strings.Contains(string(saveResp.Body), `"success":true`) {
+		t.Fatalf("saving fallback proxy failed: %s", string(saveResp.Body))
+	}
+	if strings.Contains(string(saveResp.Body), "verySecret42") {
+		t.Fatalf("/config save response leaked fallback proxy password: %s", string(saveResp.Body))
+	}
+	if !strings.Contains(string(saveResp.Body), `"download_proxy_host":"http://***:***@127.0.0.1:7890"`) || !strings.Contains(string(saveResp.Body), `"has_download_proxy_host":true`) {
+		t.Fatalf("expected masked download_proxy_host in response: %s", string(saveResp.Body))
+	}
+
+	// Re-submitting masked string must preserve raw stored secret
+	reSave := p.HandleAction(context.Background(), &pluginsdk.ActionRequest{
+		Method: http.MethodPost,
+		Action: "/config",
+		Body:   []byte(`{"download_proxy_host":"http://***:***@127.0.0.1:7890"}`),
+		Role:   "admin",
+	})
+	if !strings.Contains(string(reSave.Body), `"success":true`) {
+		t.Fatalf("re-saving masked proxy failed: %s", string(reSave.Body))
+	}
+	p.mu.RLock()
+	preserved := p.cfg.DownloadProxyHost
+	p.mu.RUnlock()
+	if preserved != "http://bob:verySecret42@127.0.0.1:7890" {
+		t.Fatalf("masked roundtrip clobbered stored download_proxy_host: %q", preserved)
+	}
+
+	// Submitting empty string clears fallback proxy
+	clearResp := p.HandleAction(context.Background(), &pluginsdk.ActionRequest{
+		Method: http.MethodPost,
+		Action: "/config",
+		Body:   []byte(`{"download_github_proxy":"","download_proxy_host":""}`),
+		Role:   "admin",
+	})
+	if !strings.Contains(string(clearResp.Body), `"success":true`) || !strings.Contains(string(clearResp.Body), `"has_download_proxy_host":false`) {
+		t.Fatalf("clearing fallback proxy failed: %s", string(clearResp.Body))
+	}
+
+	// 6. DownloadArchiveWithFallback routes through plugin_fallback github_proxy with SHA-256 verification
+	goodTar := makeTestTarGz(t, map[string]string{
+		"cfst":   "#!/bin/sh\necho fallback\n",
+		"ip.txt": "104.16.0.0/13\n",
+	}, false)
+	sum := sha256.Sum256(goodTar)
+	digest := "sha256:" + hex.EncodeToString(sum[:])
+
+	var sawPath string
+	mirrorSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sawPath = r.URL.Path
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(goodTar)
+	}))
+	defer mirrorSrv.Close()
+
+	rpDL := ResolveProxyWithFallback(context.Background(), nil, mirrorSrv.URL, "")
+	dstArchive := filepath.Join(dataDir, "fallback.tar.gz")
+	route, verified, dlErr := DownloadArchiveWithFallback(
+		context.Background(),
+		rpDL,
+		"https://github.com/XIU2/CloudflareSpeedTest/releases/download/v2.3.5/cfst_linux_amd64.tar.gz",
+		dstArchive,
+		digest,
+	)
+	if dlErr != nil || route != "github_proxy" || !verified {
+		t.Fatalf("fallback github_proxy download failed: route=%q verified=%v err=%v", route, verified, dlErr)
+	}
+	mirrorSrv.Close()
+	if !strings.Contains(sawPath, "github.com/XIU2/CloudflareSpeedTest") {
+		t.Fatalf("expected mirror server to receive prefixed github path, got %q", sawPath)
+	}
+
+	// 7. FindInstalledCFSTBinary & ResolveIPListFile discover binaries/IP lists inside dataDir/bin
+	binSubDir := filepath.Join(dataDir, "bin")
+	if err := os.MkdirAll(binSubDir, 0o755); err != nil {
+		t.Fatalf("mkdir bin failed: %v", err)
+	}
+	asset := PlatformAsset{
+		OSArch:           "linux/amd64",
+		AssetName:        "cfst_linux_amd64.tar.gz",
+		ArchiveType:      "tar.gz",
+		BinaryName:       "cfst",
+		LegacyBinaryName: "CloudflareST",
+	}
+	if err := os.WriteFile(filepath.Join(binSubDir, "cfst"), []byte("bin"), 0o755); err != nil {
+		t.Fatalf("write bin/cfst failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(binSubDir, "ip.txt"), []byte("104.16.0.0/13\n"), 0o644); err != nil {
+		t.Fatalf("write bin/ip.txt failed: %v", err)
+	}
+	gotBin, gotName := FindInstalledCFSTBinary(dataDir, asset)
+	if gotBin != filepath.Join(binSubDir, "cfst") || gotName != "cfst" {
+		t.Fatalf("expected dataDir/bin/cfst to be found, got path=%q name=%q", gotBin, gotName)
+	}
+	if gotIPFile := ResolveIPListFile(dataDir, gotBin, "ip.txt"); gotIPFile != filepath.Join(binSubDir, "ip.txt") {
+		t.Fatalf("expected dataDir/bin/ip.txt to be resolved, got %q", gotIPFile)
+	}
+}
+
+func TestDockerHostsMountDetectionAndStartupReconcile(t *testing.T) {
+	// 1. parseDockerHostsMountInfo distinguishes Docker internal hosts vs externally mounted hosts
+	internalMountInfo := strings.Join([]string{
+		"512 490 259:2 /var/lib/docker/containers/deadbeef01/hosts /etc/hosts rw,relatime - ext4 /dev/nvme0n1p2 rw",
+	}, "\n")
+	found, ext := parseDockerHostsMountInfo(internalMountInfo, "/etc/hosts")
+	if !found || ext {
+		t.Fatalf("expected Docker internal hosts to be found=true, externalMounted=false; got found=%v ext=%v", found, ext)
+	}
+
+	criMountInfo := "610 490 8:1 /var/lib/containerd/io.containerd.grpc.v1.cri/sandboxes/s1/hosts /etc/hosts rw - ext4 /dev/sda1 rw\n"
+	found, ext = parseDockerHostsMountInfo(criMountInfo, "/etc/hosts")
+	if !found || ext {
+		t.Fatalf("expected containerd sandbox hosts to be internal; got found=%v ext=%v", found, ext)
+	}
+
+	externalMountInfo := "513 490 259:2 /etc/hosts /etc/hosts rw,relatime - ext4 /dev/nvme0n1p2 rw\n"
+	found, ext = parseDockerHostsMountInfo(externalMountInfo, "/etc/hosts")
+	if !found || !ext {
+		t.Fatalf("expected bind-mounted /etc/hosts to be found=true, externalMounted=true; got found=%v ext=%v", found, ext)
+	}
+
+	stackedMountInfo := strings.Join([]string{
+		"512 490 259:2 /var/lib/docker/containers/deadbeef01/hosts /etc/hosts rw,relatime - ext4 /dev/nvme0n1p2 rw",
+		"514 512 259:2 /etc/hosts /etc/hosts rw,relatime - ext4 /dev/nvme0n1p2 rw",
+	}, "\n")
+	found, ext = parseDockerHostsMountInfo(stackedMountInfo, "/etc/hosts")
+	if !found || !ext {
+		t.Fatalf("expected last stacked mount entry to win (externalMounted=true); got found=%v ext=%v", found, ext)
+	}
+
+	// 2. Startup reconciliation automatically re-writes wiped container /etc/hosts and is idempotent
+	tmpDir := t.TempDir()
+	hostsFile := filepath.Join(tmpDir, "hosts")
+	if err := os.WriteFile(hostsFile, []byte("127.0.0.1 localhost\n"), 0o644); err != nil {
+		t.Fatalf("write temp hosts failed: %v", err)
+	}
+
+	p := NewCFSTPlugin()
+	p.mu.Lock()
+	p.dataDir = tmpDir
+	p.cfg = DefaultPluginConfig()
+	p.cfg.Enabled = true
+	p.cfg.AutoUpdateHosts = true
+	p.cfg.HostsPath = hostsFile
+	p.cfg.IPMode = "ipv4"
+	p.cfg.CurrentIPv4 = "104.16.132.229"
+	p.cfg.ExtraDomains = []string{"cf.example.org"}
+	p.mu.Unlock()
+
+	if !p.reconcileDockerHostsOnce(context.Background()) {
+		t.Fatalf("expected reconcileDockerHostsOnce to re-apply managed hosts after container reset")
+	}
+	rawAfter, err := os.ReadFile(hostsFile)
+	if err != nil {
+		t.Fatalf("read hosts after reconcile failed: %v", err)
+	}
+	if !strings.Contains(string(rawAfter), "104.16.132.229 cf.example.org") || !strings.Contains(string(rawAfter), "127.0.0.1 localhost") {
+		t.Fatalf("reconciled hosts missing managed entry or original localhost: %s", string(rawAfter))
+	}
+	if p.reconcileDockerHostsOnce(context.Background()) {
+		t.Fatalf("expected second reconcileDockerHostsOnce call to be a no-op once in sync")
 	}
 }
 

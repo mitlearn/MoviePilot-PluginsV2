@@ -132,12 +132,11 @@ func (p *CFSTPlugin) handleStatus(ctx context.Context) *pluginsdk.ActionResponse
 	resV4 := append([]SpeedResult{}, p.resultsV4...)
 	resV6 := append([]SpeedResult{}, p.resultsV6...)
 	hist := append([]RunHistoryEntry{}, p.history...)
-	hostClient := p.host
 	p.mu.RUnlock()
 
 	sitesData, hostsStatus, resolvedDomains := p.buildSitesData(ctx, false)
 	binStatus := InspectBinary(dataDir, binMeta, asset)
-	rp := ResolveProxy(ctx, hostClient)
+	rp := p.resolveProxy(ctx)
 	active := buildActiveIPSnapshot(cfg, resV4, resV6)
 
 	var lastRun *RunHistoryEntry
@@ -179,39 +178,38 @@ func (p *CFSTPlugin) handleStatus(ctx context.Context) *pluginsdk.ActionResponse
 }
 
 func (p *CFSTPlugin) sanitizedConfigResponse(ctx context.Context, cfg PluginConfig) map[string]any {
-	p.mu.RLock()
-	hostClient := p.host
-	p.mu.RUnlock()
-
-	rp := ResolveProxy(ctx, hostClient)
+	rp := p.resolveProxy(ctx)
 	return map[string]any{
-		"enabled":               cfg.Enabled,
-		"cron":                  nonEmptyString(cfg.Cron, defaultCronExpr),
-		"notify":                cfg.Notify,
-		"selected_site_ids":     cfg.SelectedSiteIDs,
-		"selected_site_domains": cfg.SelectedSiteDomains,
-		"extra_domains":         cfg.ExtraDomains,
-		"auto_update_hosts":     cfg.AutoUpdateHosts,
-		"hosts_path":            cfg.HostsPath,
-		"ip_mode":               cfg.IPMode,
-		"current_ipv4":          cfg.CurrentIPv4,
-		"current_ipv6":          cfg.CurrentIPv6,
-		"disable_download":      cfg.DisableDownload,
-		"test_threads":          cfg.TestThreads,
-		"ping_times":            cfg.PingTimes,
-		"download_count":        cfg.DownloadCount,
-		"download_time":         cfg.DownloadTime,
-		"test_port":             cfg.TestPort,
-		"test_url":              cfg.TestURL,
-		"httping":               cfg.HTTPing,
-		"cf_colo":               cfg.CFColo,
-		"max_latency_ms":        cfg.MaxLatencyMS,
-		"max_loss_rate":         cfg.MaxLossRate,
-		"min_speed_mbs":         cfg.MinSpeedMBS,
-		"all_ip":                cfg.AllIP,
-		"timeout_seconds":       cfg.TimeoutSeconds,
-		"additional_args":       cfg.AdditionalArgs,
-		"proxy":                 rp.Diagnostics,
+		"enabled":                 cfg.Enabled,
+		"cron":                    nonEmptyString(cfg.Cron, defaultCronExpr),
+		"notify":                  cfg.Notify,
+		"selected_site_ids":       cfg.SelectedSiteIDs,
+		"selected_site_domains":   cfg.SelectedSiteDomains,
+		"extra_domains":           cfg.ExtraDomains,
+		"auto_update_hosts":       cfg.AutoUpdateHosts,
+		"hosts_path":              cfg.HostsPath,
+		"ip_mode":                 cfg.IPMode,
+		"current_ipv4":            cfg.CurrentIPv4,
+		"current_ipv6":            cfg.CurrentIPv6,
+		"disable_download":        cfg.DisableDownload,
+		"test_threads":            cfg.TestThreads,
+		"ping_times":              cfg.PingTimes,
+		"download_count":          cfg.DownloadCount,
+		"download_time":           cfg.DownloadTime,
+		"test_port":               cfg.TestPort,
+		"test_url":                cfg.TestURL,
+		"httping":                 cfg.HTTPing,
+		"cf_colo":                 cfg.CFColo,
+		"max_latency_ms":          cfg.MaxLatencyMS,
+		"max_loss_rate":           cfg.MaxLossRate,
+		"min_speed_mbs":           cfg.MinSpeedMBS,
+		"all_ip":                  cfg.AllIP,
+		"timeout_seconds":         cfg.TimeoutSeconds,
+		"additional_args":         cfg.AdditionalArgs,
+		"download_github_proxy":   MaskProxyURL(cfg.DownloadGitHubProxy),
+		"download_proxy_host":     MaskProxyURL(cfg.DownloadProxyHost),
+		"has_download_proxy_host": strings.TrimSpace(cfg.DownloadProxyHost) != "",
+		"proxy":                   rp.Diagnostics,
 	}
 }
 
@@ -353,11 +351,33 @@ func (p *CFSTPlugin) handleSaveConfig(ctx context.Context, req *pluginsdk.Action
 		}
 		next.AdditionalArgs = raw
 	}
+	if v, ok := body["download_github_proxy"]; ok {
+		raw := strings.TrimRight(strings.TrimSpace(toStringAny(v)), "/")
+		if raw == "" {
+			next.DownloadGitHubProxy = ""
+		} else if raw != MaskProxyURL(cur.DownloadGitHubProxy) {
+			if msg := ValidateHTTPURL(raw); msg != "" {
+				return pluginsdk.Fail("GitHub 下载加速前缀无效: " + msg)
+			}
+			next.DownloadGitHubProxy = raw
+		}
+	}
+	if v, ok := body["download_proxy_host"]; ok {
+		raw := strings.TrimSpace(toStringAny(v))
+		if raw == "" {
+			next.DownloadProxyHost = ""
+		} else if raw != MaskProxyURL(cur.DownloadProxyHost) {
+			if msg := ValidateProxyURL(raw); msg != "" {
+				return pluginsdk.Fail("下载代理地址无效: " + msg)
+			}
+			next.DownloadProxyHost = raw
+		}
+	}
 
 	next.SelectedSiteDomains = p.snapshotSelectedSiteDomains(ctx, next.SelectedSiteIDs, cur.SelectedSiteDomains)
 
 	if err := p.persistConfig(ctx, next); err != nil {
-		clean := SanitizeText(err.Error(), envProxySecrets()...)
+		clean := SanitizeText(err.Error(), append(p.allSecretValues(), next.DownloadProxyHost, next.DownloadGitHubProxy)...)
 		p.log("ERROR", "保存配置到宿主失败: "+clean)
 		return pluginsdk.Fail("保存配置失败: " + clean)
 	}
@@ -429,7 +449,7 @@ func (p *CFSTPlugin) applySiteBindings(ctx context.Context, selectedIDsRaw any, 
 	}
 
 	if err := p.persistConfig(ctx, next); err != nil {
-		return next, invalidExtra, fmt.Errorf("保存站点绑定失败: %s", SanitizeText(err.Error(), envProxySecrets()...))
+		return next, invalidExtra, fmt.Errorf("保存站点绑定失败: %s", SanitizeText(err.Error(), p.allSecretValues()...))
 	}
 
 	p.mu.Lock()
@@ -659,7 +679,6 @@ func (p *CFSTPlugin) handleGetBinary(ctx context.Context, checkLatest bool) *plu
 	dataDir := p.dataDir
 	asset := p.asset
 	meta := p.binaryMeta
-	hostClient := p.host
 	p.mu.RUnlock()
 
 	var status BinaryStatus
@@ -668,7 +687,7 @@ func (p *CFSTPlugin) handleGetBinary(ctx context.Context, checkLatest bool) *plu
 	} else {
 		status = InspectBinary(dataDir, meta, asset)
 	}
-	rp := ResolveProxy(ctx, hostClient)
+	rp := p.resolveProxy(ctx)
 	return pluginsdk.OK(map[string]any{
 		"binary": status,
 		"proxy":  rp.Diagnostics,
@@ -844,7 +863,7 @@ func (p *CFSTPlugin) handleHostsApply(ctx context.Context, req *pluginsdk.Action
 
 	if cfgChanged {
 		if err := p.persistConfig(ctx, next); err != nil {
-			return pluginsdk.Fail("更新当前优选 IP 配置失败: " + SanitizeText(err.Error(), envProxySecrets()...))
+			return pluginsdk.Fail("更新当前优选 IP 配置失败: " + SanitizeText(err.Error(), p.allSecretValues()...))
 		}
 		p.mu.Lock()
 		p.cfg = next
@@ -989,27 +1008,28 @@ func (p *CFSTPlugin) handleMCPGetStatus(ctx context.Context, req *pluginsdk.Acti
 	binMeta := p.binaryMeta
 	resV4 := append([]SpeedResult{}, p.resultsV4...)
 	resV6 := append([]SpeedResult{}, p.resultsV6...)
-	hostClient := p.host
 	p.mu.RUnlock()
 
 	_, hostsStatus, resolvedDomains := p.buildSitesData(ctx, false)
 	binStatus := InspectBinary(dataDir, binMeta, asset)
-	rp := ResolveProxy(ctx, hostClient)
+	rp := p.resolveProxy(ctx)
 	active := buildActiveIPSnapshot(cfg, resV4, resV6)
 
 	p.log("INFO", fmt.Sprintf("[MCP] get_cfst_status actor=%s", nonEmptyString(req.Actor, "mcp")))
 	return pluginsdk.OK(map[string]any{
-		"enabled":          cfg.Enabled,
-		"ip_mode":          cfg.IPMode,
-		"active":           active,
-		"resolved_domains": resolvedDomains,
-		"hosts_in_sync":    hostsStatus.InSync,
-		"hosts_writable":   hostsStatus.Writable,
-		"hosts_path":       hostsStatus.Path,
-		"binary_installed": binStatus.Installed,
-		"binary_version":   binStatus.Version,
-		"proxy":            rp.Diagnostics,
-		"task":             p.snapshotTask(),
+		"enabled":                cfg.Enabled,
+		"ip_mode":                cfg.IPMode,
+		"active":                 active,
+		"resolved_domains":       resolvedDomains,
+		"hosts_in_sync":          hostsStatus.InSync,
+		"hosts_writable":         hostsStatus.Writable,
+		"hosts_in_docker":        hostsStatus.InDocker,
+		"hosts_external_mounted": hostsStatus.ExternalHostsMounted,
+		"hosts_path":             hostsStatus.Path,
+		"binary_installed":       binStatus.Installed,
+		"binary_version":         binStatus.Version,
+		"proxy":                  rp.Diagnostics,
+		"task":                   p.snapshotTask(),
 	})
 }
 

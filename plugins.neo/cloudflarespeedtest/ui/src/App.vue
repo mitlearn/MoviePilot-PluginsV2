@@ -87,6 +87,9 @@ const statusData = ref<any>({
     path: '/etc/hosts',
     writable: true,
     error: '',
+    in_docker: false,
+    external_hosts_mounted: false,
+    scope_note: '',
     managed_active: false,
     in_sync: true,
     mapped_domain_count: 0,
@@ -123,6 +126,7 @@ const draftSiteIds = ref<number[]>([])
 const draftExtraText = ref('')
 const sitesDirty = ref(false)
 const extraOpen = ref(false)
+const dlFallbackOpen = ref(false)
 const dismissedTaskError = ref('')
 
 const configForm = reactive({
@@ -147,6 +151,8 @@ const configForm = reactive({
   all_ip: false,
   timeout_seconds: 180,
   additional_args: '',
+  download_github_proxy: '',
+  download_proxy_host: '',
 })
 
 const configFeedback = ref<{ ok: boolean; text: string } | null>(null)
@@ -195,10 +201,20 @@ const binaryPill = computed(() => {
 const proxyPill = computed(() => {
   const p = statusData.value.proxy || {}
   const summary = p.download_route_summary || (p.neo_host_proxy_enabled ? 'Neo 代理' : '直连 GitHub')
-  const cls = p.effective_github_proxy || p.effective_proxy_host_masked || p.neo_host_proxy_enabled ? 'neo-pill-info' : ''
+  const hasDownloadProxy = Boolean(p.effective_github_proxy || p.effective_proxy_host_masked)
   const title = `API: ${p.api_route_summary || '直连'} | 下载: ${summary}`
-  return { cls, text: summary, title }
+  if (hasDownloadProxy) return { cls: 'neo-pill-info', text: `下载：${summary}`, title }
+  if (p.neo_host_proxy_enabled) return { cls: 'neo-pill-warn', text: 'API 经 Neo · 下载直连', title }
+  return { cls: '', text: '代理：直连 GitHub', title }
 })
+
+const hasDownloadFallback = computed(() =>
+  Boolean(configForm.download_github_proxy.trim() || configForm.download_proxy_host.trim()),
+)
+
+const isDockerInternalHosts = computed(() =>
+  Boolean(statusData.value.hosts?.in_docker && !statusData.value.hosts?.external_hosts_mounted),
+)
 
 const primaryMetrics = computed(() => {
   const a = statusData.value.active || {}
@@ -437,6 +453,7 @@ function triggerLabel(t?: string): string {
 
 function sourceLabel(src?: string): string {
   if (src === 'env') return '系统环境'
+  if (src === 'plugin_fallback') return '插件兜底'
   if (src === 'neo_host' || src === 'neo') return 'Neo 全局'
   return ''
 }
@@ -610,6 +627,11 @@ async function loadConfig() {
     configForm.all_ip = Boolean(c.all_ip)
     configForm.timeout_seconds = Number(c.timeout_seconds ?? 180)
     configForm.additional_args = String(c.additional_args || '')
+    configForm.download_github_proxy = String(c.download_github_proxy || '')
+    configForm.download_proxy_host = String(c.download_proxy_host || '')
+    if (configForm.download_github_proxy || configForm.download_proxy_host || statusData.value.binary?.error) {
+      dlFallbackOpen.value = true
+    }
   } catch {
     // Silent before initial config initialization
   }
@@ -896,6 +918,8 @@ async function saveConfig(runAfter: boolean) {
       all_ip: configForm.all_ip,
       timeout_seconds: Number(configForm.timeout_seconds),
       additional_args: configForm.additional_args.trim(),
+      download_github_proxy: configForm.download_github_proxy.trim(),
+      download_proxy_host: configForm.download_proxy_host.trim(),
     }
 
     const res = await props.bridge.fetchJSON('/config', { method: 'POST', body: payload })
@@ -969,7 +993,7 @@ onBeforeUnmount(() => {
           </span>
           <span class="neo-pill neo-mono" :class="binaryPill.cls">{{ binaryPill.text }}</span>
           <span class="neo-pill" :class="proxyPill.cls" :title="proxyPill.title">
-            代理：{{ proxyPill.text }}
+            {{ proxyPill.text }}
           </span>
         </div>
         <p class="neo-sub neo-tabular">
@@ -1044,14 +1068,23 @@ onBeforeUnmount(() => {
             </template>
           </span>
         </div>
-        <button
-          type="button"
-          class="neo-btn neo-btn-sm neo-btn-primary"
-          :disabled="updatingBinary"
-          @click="updateBinary()"
-        >
-          立即下载 CFST
-        </button>
+        <div class="neo-actions">
+          <button
+            type="button"
+            class="neo-btn neo-btn-sm neo-btn-primary"
+            :disabled="updatingBinary"
+            @click="updateBinary()"
+          >
+            立即下载 CFST
+          </button>
+          <button
+            type="button"
+            class="neo-btn neo-btn-sm"
+            @click="dlFallbackOpen = true; activeTab = 'config'"
+          >
+            配置下载加速
+          </button>
+        </div>
       </div>
     </div>
 
@@ -1374,22 +1407,22 @@ onBeforeUnmount(() => {
         <div class="neo-banner-row">
           <div class="neo-banner-main">
             <template v-if="!statusData.hosts?.writable">
-              目标 Hosts 文件 <span class="neo-mono">{{ statusData.hosts?.path || '/etc/hosts' }}</span> 当前不可写
+              {{ isDockerInternalHosts ? 'Docker 容器内部 Hosts 文件' : '目标 Hosts 文件' }} <span class="neo-mono">{{ statusData.hosts?.path || '/etc/hosts' }}</span> 当前不可写
               （{{ statusData.hosts?.error || '权限不足或容器只读挂载' }}）。请检查容器挂载权限，或点击右侧复制 Hosts / Docker extra_hosts 片段。
             </template>
             <template v-else-if="sitesDirty">
               当前有未保存的站点/域名绑定变更，请点击下方「保存站点绑定」、「仅重放当前最优 IP 到 Hosts」或「立即测速并更新 Hosts」。
             </template>
             <template v-else-if="!statusData.hosts?.in_sync">
-              目标 Hosts 文件 <span class="neo-mono">{{ statusData.hosts?.path || '/etc/hosts' }}</span> 与当前优选 IP 或勾选站点存在差异，建议点击「仅重放当前最优 IP 到 Hosts」立即同步。
+              {{ isDockerInternalHosts ? 'Docker 容器内部 Hosts 文件' : '目标 Hosts 文件' }} <span class="neo-mono">{{ statusData.hosts?.path || '/etc/hosts' }}</span> 与当前优选 IP 或勾选站点存在差异，建议点击「仅重放当前最优 IP 到 Hosts」立即同步。
             </template>
             <template v-else-if="statusData.hosts?.managed_active">
-              目标 Hosts 文件 <span class="neo-mono">{{ statusData.hosts?.path || '/etc/hosts' }}</span> 可写且已同步
+              {{ isDockerInternalHosts ? 'Docker 容器内部 Hosts 文件' : '目标 Hosts 文件' }} <span class="neo-mono">{{ statusData.hosts?.path || '/etc/hosts' }}</span> 可写且已同步{{ isDockerInternalHosts ? '（容器重启后启动自动回写）' : '' }}
               · 当前托管 {{ statusData.hosts?.mapped_domain_count ?? 0 }} 个域名
               <span v-if="statusData.hosts?.last_applied_at"> · 上次写入 {{ fmtTime(statusData.hosts.last_applied_at) }}</span>。
             </template>
             <template v-else>
-              目标 Hosts 文件 <span class="neo-mono">{{ statusData.hosts?.path || '/etc/hosts' }}</span> 可写 · 尚未写入托管区块。勾选需要加速的站点即可一键生成映射。
+              {{ isDockerInternalHosts ? 'Docker 容器内部 Hosts 文件' : '目标 Hosts 文件' }} <span class="neo-mono">{{ statusData.hosts?.path || '/etc/hosts' }}</span> 可写 · 尚未写入托管区块。勾选需要加速的站点即可一键生成映射。
             </template>
           </div>
           <button
@@ -1401,6 +1434,28 @@ onBeforeUnmount(() => {
             复制 Hosts / Docker 指引
           </button>
         </div>
+      </div>
+
+      <div v-if="statusData.hosts?.writable && isDockerInternalHosts" class="neo-inline-note" data-tone="info">
+        <div class="neo-banner-row">
+          <div class="neo-banner-main">
+            {{ statusData.hosts?.scope_note || '当前运行于 Docker 容器内且未挂载外部宿主机 hosts：优选 IP 优先写入容器内部 /etc/hosts 立即对 MoviePilot 生效（容器重启后插件启动将自动回写）；如需同步至宿主机或其他容器，请挂载宿主机 hosts 或使用 Docker extra_hosts。' }}
+          </div>
+          <button
+            type="button"
+            class="neo-btn neo-btn-sm"
+            @click="openHostsFallbackModal('Docker 外部 Hosts / extra_hosts 参考', statusData.hosts?.scope_note || '')"
+          >
+            Docker extra_hosts 指引
+          </button>
+        </div>
+      </div>
+      <div
+        v-else-if="statusData.hosts?.writable && statusData.hosts?.in_docker && statusData.hosts?.external_hosts_mounted && statusData.hosts?.scope_note"
+        class="neo-inline-note"
+        data-tone="ok"
+      >
+        {{ statusData.hosts.scope_note }}
       </div>
 
       <div v-if="sitesData.site_source_ok === false" class="neo-inline-note" data-tone="warn">
@@ -1845,9 +1900,45 @@ onBeforeUnmount(() => {
         </div>
         <div class="neo-kv-line">
           <span class="neo-kv-key">默认策略</span>
-          <span class="neo-kv-val">下载代理与 CFST 核心已默认自动跟随 Neo 系统配置，测速子进程自动直连</span>
+          <span class="neo-kv-val">优先使用系统环境变量，可选填写下方下载加速兜底；测速子进程始终强制直连</span>
         </div>
       </div>
+
+      <details class="neo-details" :open="dlFallbackOpen" @toggle="dlFallbackOpen = ($event.target as HTMLDetailsElement).open">
+        <summary class="neo-details-summary">
+          <span>CFST 下载加速兜底（可选 · 仅用于下载压缩包）</span>
+          <span class="neo-badge" :class="hasDownloadFallback ? 'neo-badge-info' : ''">
+            {{ hasDownloadFallback ? '已配置兜底' : '默认留空' }}
+          </span>
+        </summary>
+        <div class="neo-details-body">
+          <p class="neo-sec-desc">
+            Neo 宿主会隔离插件子进程环境变量且 <span class="neo-mono">/host/v1/net/fetch</span> 仅支持文本 JSON，无法透传二进制压缩包。若直连下载 GitHub 压缩包超时，可在此填写加速前缀或代理地址；留空时保持直连。测速进程始终强制清除代理并直连 Cloudflare。
+          </p>
+          <div class="neo-form-grid">
+            <div class="neo-field-group">
+              <label class="neo-label">GitHub 下载加速前缀（可选）</label>
+              <input
+                v-model="configForm.download_github_proxy"
+                type="text"
+                class="neo-input neo-mono"
+                placeholder="例如 https://gh-proxy.com/"
+              />
+              <span class="neo-help">仅拼接到 GitHub Release 下载 URL，不向镜像站发送任何 Token</span>
+            </div>
+            <div class="neo-field-group">
+              <label class="neo-label">下载代理地址（可选）</label>
+              <input
+                v-model="configForm.download_proxy_host"
+                type="text"
+                class="neo-input neo-mono"
+                placeholder="例如 http://127.0.0.1:7890 或 socks5://127.0.0.1:7891"
+              />
+              <span class="neo-help">支持 http/https/socks5/socks5h；凭据自动脱敏存储，留空保存可清除</span>
+            </div>
+          </div>
+        </div>
+      </details>
 
       <div v-if="configFeedback" class="neo-inline-note" :data-tone="configFeedback.ok ? 'ok' : 'err'">
         {{ configFeedback.text }}
