@@ -313,19 +313,22 @@ if (Test-Path (Join-Path $root 'plugins.neo\traktsync')) {
 }
 foreach ($neoDir in @('prowlarrindexer', 'jackettindexer')) {
     $nRoot = Join-Path $root "plugins.neo\$neoDir"
-    $req = @('manifest.yaml', 'go.mod', 'go.sum', 'main.go', 'plugin.go', 'client.go', 'exporter.go', 'plugin_test.go', 'icon.png', 'ui/dist/index.mjs', 'ui/dist/style.css', 'ui/panel.html', 'ui/package.json', 'ui/src/App.vue')
+    $req = @('manifest.yaml', 'go.mod', 'go.sum', 'main.go', 'plugin.go', 'client.go', 'exporter.go', 'plugin_test.go', 'icon.png')
     $missing = $req | Where-Object { -not (Test-Path (Join-Path $nRoot $_)) }
     if ($missing) {
         Add-Fail "plugins.neo/$neoDir missing: $($missing -join ', ')"
     } else {
-        Add-Pass "plugins.neo/$neoDir has all required Go, manifest & hybrid UI files"
+        Add-Pass "plugins.neo/$neoDir has all required Go, manifest & declarative UI files"
     }
     $mRaw = Get-Content -Raw -Encoding UTF8 (Join-Path $nRoot 'manifest.yaml')
     if ($mRaw -match 'sidebar_nav') {
         Add-Fail "plugins.neo/$neoDir manifest.yaml contains disallowed sidebar_nav"
     }
-    if ($mRaw -notmatch 'iframe_entry:\s*ui/panel\.html' -or $mRaw -match 'iframe_entry:\s*.*index\.html') {
-        Add-Fail "plugins.neo/$neoDir manifest.yaml must declare iframe_entry: ui/panel.html (never index.html)"
+    if ($mRaw -notmatch 'mode:\s*json_schema' -or $mRaw -match 'ui:esm' -or $mRaw -match 'iframe_entry:' -or $mRaw -match 'esm_entry:' -or $mRaw -match 'esm_css:' -or $mRaw -match 'mount_protocol:') {
+        Add-Fail "plugins.neo/$neoDir manifest.yaml must use native ui.mode: json_schema without ui:esm, esm_entry, esm_css, iframe_entry, or mount_protocol"
+    }
+    if (Test-Path (Join-Path $nRoot 'ui')) {
+        Add-Fail "plugins.neo/$neoDir must not retain legacy ui/ directory (mp-neo plugin pack bundles ui/ into release archives)"
     }
     if ($mRaw -notmatch 'prefix:\s*/ping') {
         Add-Fail "plugins.neo/$neoDir manifest.yaml missing /ping proxy route"
@@ -334,28 +337,31 @@ foreach ($neoDir in @('prowlarrindexer', 'jackettindexer')) {
     if ($expRaw -notmatch 'rss_search_url' -or $expRaw -notmatch 'sha256') {
         Add-Fail "plugins.neo/$neoDir exporter.go missing rss_search_url or sha256 manifest"
     }
-    $mjsRaw = Get-Content -Raw -Encoding UTF8 (Join-Path $nRoot 'ui\dist\index.mjs')
-    if ($mjsRaw -notmatch 'export function mount') {
-        Add-Fail "plugins.neo/$neoDir ui/dist/index.mjs missing export function mount"
+    $pRaw = Get-Content -Raw -Encoding UTF8 (Join-Path $nRoot 'plugin.go')
+    if ($pRaw -notmatch 'RenderModeJSONSchema' -or $pRaw -notmatch 'SectionKindDryRunTable') {
+        Add-Fail "plugins.neo/$neoDir plugin.go missing RenderModeJSONSchema or SectionKindDryRunTable"
     }
 }
 
 # 6b. Neo-Go CloudflareSpeedTest checks
 $cfRoot = Join-Path $root 'plugins.neo\cloudflarespeedtest'
-$cfReq = @('manifest.yaml', 'go.mod', 'go.sum', 'main.go', 'plugin.go', 'handlers.go', 'proxy.go', 'cfst.go', 'hosts.go', 'plugin_test.go', 'icon.png', 'README.md', 'ui/dist/index.mjs', 'ui/dist/style.css', 'ui/panel.html', 'ui/package.json', 'ui/src/App.vue')
+$cfReq = @('manifest.yaml', 'go.mod', 'go.sum', 'main.go', 'plugin.go', 'handlers.go', 'proxy.go', 'cfst.go', 'hosts.go', 'plugin_test.go', 'icon.png', 'README.md')
 $cfMissing = $cfReq | Where-Object { -not (Test-Path (Join-Path $cfRoot $_)) }
 if ($cfMissing) {
     Add-Fail "plugins.neo/cloudflarespeedtest missing: $($cfMissing -join ', ')"
 } else {
-    Add-Pass 'plugins.neo/cloudflarespeedtest has all required Go, manifest, test & hybrid UI files'
+    Add-Pass 'plugins.neo/cloudflarespeedtest has all required Go, manifest, test & declarative UI files'
 }
 if (Test-Path (Join-Path $cfRoot 'manifest.yaml')) {
     $cfMan = Get-Content -Raw -Encoding UTF8 (Join-Path $cfRoot 'manifest.yaml')
     if ($cfMan -match 'sidebar_nav') {
         Add-Fail 'plugins.neo/cloudflarespeedtest manifest.yaml contains disallowed sidebar_nav'
     }
-    if ($cfMan -notmatch 'iframe_entry:\s*ui/panel\.html' -or $cfMan -match 'iframe_entry:\s*.*index\.html') {
-        Add-Fail 'plugins.neo/cloudflarespeedtest manifest.yaml must declare iframe_entry: ui/panel.html (never index.html)'
+    if ($cfMan -notmatch 'mode:\s*json_schema' -or $cfMan -match 'ui:esm' -or $cfMan -match 'iframe_entry:' -or $cfMan -match 'esm_entry:' -or $cfMan -match 'esm_css:' -or $cfMan -match 'mount_protocol:') {
+        Add-Fail 'plugins.neo/cloudflarespeedtest manifest.yaml must use native ui.mode: json_schema without ui:esm, esm_entry, esm_css, iframe_entry, or mount_protocol'
+    }
+    if (Test-Path (Join-Path $cfRoot 'ui')) {
+        Add-Fail 'plugins.neo/cloudflarespeedtest must not retain legacy ui/ directory (mp-neo plugin pack bundles ui/ into release archives)'
     }
     if ($cfMan -notmatch 'prefix:\s*/ping' -or $cfMan -notmatch 'site:read' -or $cfMan -notmatch 'metadata:read' -or $cfMan -notmatch 'notify:send') {
         Add-Fail 'plugins.neo/cloudflarespeedtest manifest.yaml missing /ping route or required permissions (site:read, metadata:read, notify:send)'
@@ -377,13 +383,12 @@ if ((Test-Path (Join-Path $cfRoot 'proxy.go')) -and (Test-Path (Join-Path $cfRoo
         Add-Pass 'plugins.neo/cloudflarespeedtest proxy inheritance, cfst isolation & managed hosts checks passed'
     }
 }
-if ((Test-Path (Join-Path $cfRoot 'ui\dist\index.mjs')) -and (Test-Path (Join-Path $cfRoot 'ui\panel.html'))) {
-    $cfMjs = Get-Content -Raw -Encoding UTF8 (Join-Path $cfRoot 'ui\dist\index.mjs')
-    $cfHtml = Get-Content -Raw -Encoding UTF8 (Join-Path $cfRoot 'ui\panel.html')
-    if ($cfMjs -notmatch 'export function mount' -or $cfHtml -notmatch 'mp-plugin-bridge') {
-        Add-Fail 'plugins.neo/cloudflarespeedtest hybrid UI missing mount export or mp-plugin-bridge'
+if (Test-Path (Join-Path $cfRoot 'plugin.go')) {
+    $cfPlug = Get-Content -Raw -Encoding UTF8 (Join-Path $cfRoot 'plugin.go')
+    if ($cfPlug -notmatch 'RenderModeJSONSchema' -or $cfPlug -notmatch 'selected_site_ids' -or $cfPlug -notmatch 'extra_domains_text') {
+        Add-Fail 'plugins.neo/cloudflarespeedtest plugin.go missing native json_schema UISchema fields'
     } else {
-        Add-Pass 'plugins.neo/cloudflarespeedtest hybrid UI Shadow DOM ESM & iframe bridge verified'
+        Add-Pass 'plugins.neo/cloudflarespeedtest native json_schema UISchema verified'
     }
 }
 $regIds = @($reg.plugins | ForEach-Object { $_.id }) | Sort-Object

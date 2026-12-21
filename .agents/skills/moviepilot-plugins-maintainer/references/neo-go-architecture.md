@@ -9,10 +9,10 @@ Applies to [plugins.neo/prowlarrindexer](../../../plugins.neo/prowlarrindexer/ma
 
 - **Included plugins**: `ProwlarrIndexer`, `JackettIndexer`, and `CloudflareSpeedTest` (`v1.0.0`, `api_version: 1`, `runtime: binary`, Go `1.27`).
 - **`TraktSync` excluded**: Do not port `TraktSync` to `plugins.neo/` unless explicitly authorized (Trakt free-tier limits active OAuth apps to 1).
-- **Declared permissions** (`manifest.yaml`):
-  - Indexers (`ProwlarrIndexer` / `JackettIndexer`): `kv:read`, `kv:write`, `config:read`, `config:write`, `site:read`, `media:recognize`, `metadata:read`, `ui:esm`.
-  - `CloudflareSpeedTest`: `kv:read`, `kv:write`, `config:read`, `config:write`, `site:read`, `metadata:read`, `notify:send`, `ui:esm`.
-- **No `sidebar_nav`; explicit `iframe_entry: ui/panel.html` (NEVER `ui/index.html`)**: `UISpec` in Neo-Go `pkg/pluginsdk/manifest.go` supports `mode`, `esm_entry`, `esm_css`, `iframe_entry`, and `mount_protocol`. Always name the community sandbox iframe HTML `ui/panel.html` and declare `iframe_entry: ui/panel.html` in `manifest.yaml` — because Neo-Go `Manager.ServeAsset` uses Go stdlib `http.ServeFile`, any URL ending in `/index.html` triggers a hardcoded `301` redirect to `./` (directory `ui/`), which `ServeAsset` then rejects with `404 not found` (`info.IsDir()`).
+- **Declared permissions** (`manifest.yaml`, 7 minimal grants — no high-risk `ui:esm`):
+  - Indexers (`ProwlarrIndexer` / `JackettIndexer`): `kv:read`, `kv:write`, `config:read`, `config:write`, `site:read`, `media:recognize`, `metadata:read`.
+  - `CloudflareSpeedTest`: `kv:read`, `kv:write`, `config:read`, `config:write`, `site:read`, `metadata:read`, `notify:send`.
+- **No `sidebar_nav`; native `ui.mode: json_schema` (`DeclarativeRenderer`)**: Because Neo-Go forces any third-party `community` plugin with `hybrid`/`esm` into an opaque-origin sandbox `<iframe>` backed by an HTTP `302` `/api/v1/plugin/assets-signed/...` redirect, all 3 Neo plugins use `ui.mode: json_schema` (omitting `esm_entry`, `esm_css`, `iframe_entry`, `mount_protocol`, and `ui:esm`) so Neo renders their full `UISchema(ctx)` directly using native React components (`DeclarativeRenderer.tsx`) with zero iframe, zero `302` redirect, and full desktop/mobile/PWA/webview compatibility.
 
 ## 2. Network & Hot-Overlay (`neo.sites.json`) Bridge
 
@@ -39,10 +39,11 @@ All three Neo-Go plugins satisfy:
   - `workflow_actions`: `search`, `poll_rss`
   - `/trial-search` enriches returned torrent titles using `host.RecognizeMedia` (NeoLex v2).
 
-## 4. Quiet Workbench Hybrid UI & CI Build
+## 4. Native Declarative UI (`json_schema`) & CI Build
 
-- **Theme tokens** (`DESIGN.md`): Matte charcoal `#121418` canvas, `#181A20` surface, `#14161B` borderless recessed wells, `#6C5AE0` / `#A78BFA` Iris Violet accents, `#34D399` online dot, monospace logs & `tabular-nums`.
-- **Dual UI deliverables**:
-  - Vite + Vue 3 SFC source (`ui/package.json`, `ui/vite.config.ts`, `ui/src/App.vue`, `bridge.ts`, `main-shadow.ts`, `main-iframe.ts`). Keep `:disabled="bridge.mode === 'shadow'"` on `<Teleport>` modals.
-  - Zero-dependency Shadow DOM ESM `ui/dist/index.mjs` (`export function mount(container, ctx)`) + mobile-responsive `ui/dist/style.css` (mirrored to `ui/src/style.css`: `overflow-x: hidden`, wrappable mobile buttons, horizontal scrollable tab bar, 2-col compact KPI cards, top-aligned scrollable modals) + self-contained Community sandbox `ui/panel.html` (`iframe_entry: ui/panel.html`, `mp-plugin-bridge` `postMessage` + `ResizeObserver` on `root`/`body` + `load`/`resize`/`orientationchange`/`fonts.ready` height sync), escaping all dynamic HTML with `escHtml()`.
+- **Declarative UI contract (`DeclarativeRenderer.tsx` + `pkg/pluginsdk/ui_schema.go`)**:
+  - All `SectionKindForm` sections share one `formValues` object loaded from `GET /config` and posted back to `POST /config`.
+  - Because `pluginsdk.UIActionButton.Payload` has `json:"payload,omitempty"` and `DeclarativeRenderer.tsx` posts `btn.payload ?? formValues`, non-form POST buttons MUST set a non-empty `Payload` (e.g. `map[string]any{"source": "saved"}` / `map[string]any{"trigger": "ui"}`), reserving `Payload: nil` exclusively for form-submitting actions (`run_trial_search`, `test_form_connection` with `RefreshAfter: false`), and do NOT keep legacy `plugins.neo/*/ui/` directories (unconditionally packed by `mp-neo plugin pack`).
+  - `CloudflareSpeedTest`: 3 tabs (`overview`, `sites`, `config`), 4 KPIs, context-aware `HeaderActions`, top-candidate quick-apply `action_bar`, IPv4/IPv6/diagnostics/history/logs `data_table`s, `selected_site_ids` `multiselect` + `extra_domains_text` `textarea` (`extra_domains_text` takes precedence over stale `extra_domains` in `POST /config`), Docker-internal `/etc/hosts` + unmounted external reminder `alert`s, and optional masked `download_github_proxy`/`download_proxy_host` fallback fields.
+  - `ProwlarrIndexer` & `JackettIndexer`: 4 tabs (`bridge`, `sandbox`, `export`, `config`), 4 KPIs, 4 `HeaderActions`, NeoLex v2 trial search (`trial_keyword`/`trial_mtype`/`trial_indexer` -> `OpensDryRunView: true` -> `SectionKindDryRunTable` with flattened `media_tag`), sanitized `apikey=***` Torznab preview table (never exposing plaintext `api_key` in `UISchema`/`/status`/`GET /config`), and config form with live `/test` action bar.
 - **CI `plugin-pack.yml`** (aligned with official `4Nest/moviepilot-neo-go-plugins` `ci.yml` + `publish-plugins.yml`): Checkouts `4Nest/moviepilot-neo-go` into `_core`, runs `CGO_ENABLED=0 go vet ./...` and `CGO_ENABLED=1 go test -race -count=1 ./...` on every push/PR; on `workflow_dispatch` or tag push, creates `_core/web/dist/index.html` + `assets/ci-placeholder.js`, builds `/tmp/mp-neo`, runs `/tmp/mp-neo plugin pack [flags] <dir>` (no extra `validate --build` or custom Python assertions), uploads Release assets, and syncs generated `registry.json` (with 64-char `sha256` digests) back to `main` (`[skip ci]`).

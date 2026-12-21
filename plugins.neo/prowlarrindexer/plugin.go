@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -118,6 +119,14 @@ type IndexerMatrixRow struct {
 	SiteActive *bool  `json:"site_active,omitempty"`
 }
 
+// TrialSearchItem extends TorrentItem with flattened display columns for DeclarativeRenderer.
+type TrialSearchItem struct {
+	TorrentItem
+	Indexer   string      `json:"indexer"`
+	MediaTag  string      `json:"media_tag"`
+	MediaInfo *NeoLexInfo `json:"media_info,omitempty"`
+}
+
 // ProwlarrPlugin implements Plugin API v1 for ProwlarrIndexer.
 type ProwlarrPlugin struct {
 	mu            sync.RWMutex
@@ -180,7 +189,6 @@ func (p *ProwlarrPlugin) Manifest() pluginsdk.Manifest {
 			pluginsdk.PermSiteRead,
 			pluginsdk.PermMediaRecognize,
 			pluginsdk.PermMetadataRead,
-			pluginsdk.PermUIESM,
 		},
 		Exports: []string{"search_torrents", "list_indexers", "export_neo_sites"},
 		HTTPProxy: pluginsdk.HTTPProxySpec{
@@ -192,11 +200,7 @@ func (p *ProwlarrPlugin) Manifest() pluginsdk.Manifest {
 			{ID: "sync_indexers", Name: "定时同步索引器", Expr: defaultCronExpr},
 		},
 		UI: pluginsdk.UISpec{
-			Mode:          pluginsdk.RenderModeHybrid,
-			ESMEntry:      "ui/dist/index.mjs",
-			ESMCSS:        "ui/dist/style.css",
-			IframeEntry:   "ui/panel.html",
-			MountProtocol: pluginsdk.MountProtocolMount,
+			Mode: pluginsdk.RenderModeJSONSchema,
 		},
 	}
 	m.Normalize()
@@ -298,18 +302,122 @@ func (p *ProwlarrPlugin) OnCron(ctx context.Context, jobID string) error {
 	return err
 }
 
-// UISchema provides declarative fallback schema alongside hybrid Shadow DOM / iframe UI.
-func (p *ProwlarrPlugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error) {
+// UISchema returns the native MoviePilot-Neo declarative UI schema (json_schema).
+func (p *ProwlarrPlugin) UISchema(ctx context.Context) (*pluginsdk.UISchema, error) {
 	p.mu.RLock()
 	cfg := p.cfg
-	idxCount := len(p.indexers)
 	stats := p.stats
+	online := p.online
+	latency := p.latencyMS
+	serverVer := p.serverVersion
+	hostClient := p.host
 	p.mu.RUnlock()
 
-	privCount, semiCount := countPrivacies(p.snapshotIndexers())
-	tone := "info"
-	if idxCount > 0 {
-		tone = "success"
+	indexers := p.snapshotIndexers()
+	syncedMap := DetectSyncedSites(ctx, hostClient)
+	matrixRows, syncedCount, _ := buildMatrixRows(indexers, syncedMap, cfg.MusicEnabled)
+	idxCount := len(matrixRows)
+
+	privCount, semiCount := 0, 0
+	for _, r := range matrixRows {
+		if strings.EqualFold(r.Privacy, "semiprivate") {
+			semiCount++
+		} else {
+			privCount++
+		}
+	}
+
+	configured := ValidateHost(cfg.Host) == "" && cfg.APIKey != ""
+	sanitizedHost := SanitizeURL(cfg.Host, cfg.APIKey)
+	lastSync := nonEmptyString(stats.LastUpdate, "尚未同步")
+	musicNote := "音乐分类已关闭（仅电影 2000 / 剧集 5000）"
+	if cfg.MusicEnabled {
+		musicNote = "音乐分类已开启（包含 3000-3999 音频站点）"
+	}
+
+	kpiTone := "info"
+	if !configured {
+		kpiTone = "warning"
+	} else if idxCount > 0 {
+		kpiTone = "success"
+	}
+
+	var statusTone, statusTitle, statusDesc string
+	switch {
+	case !configured:
+		statusTone = "warning"
+		statusTitle = "尚未完成 Prowlarr 连接配置"
+		statusDesc = "请前往「基础配置」填写 Prowlarr 服务器地址与 API 密钥，保存后点击顶部「同步索引器」拉取私有/半私有站点（自动过滤公开站与纯 XXX 6000 站点）。"
+	case online != nil && !*online:
+		statusTone = "danger"
+		statusTitle = "Prowlarr 服务离线或连通性检测失败"
+		statusDesc = fmt.Sprintf("目标地址：%s · 上次同步：%s · %s · 请检查 Prowlarr 服务状态、网络连通性或 API 密钥后点击「测试连接」。", sanitizedHost, lastSync, musicNote)
+	case !cfg.Enabled:
+		statusTone = "warning"
+		statusTitle = "Prowlarr 已配置，但插件业务处于停用状态"
+		statusDesc = fmt.Sprintf("目标地址：%s · 上次同步：%s · %s · 自动过滤公开站与纯 XXX (6000) 站点；定时同步、MCP 与工作流节点已暂停，可在「基础配置」重新启用。", sanitizedHost, lastSync, musicNote)
+	default:
+		statusTone = "success"
+		statusTitle = "Prowlarr 服务在线就绪"
+		var metaParts []string
+		if serverVer != "" {
+			metaParts = append(metaParts, "v"+serverVer)
+		}
+		if latency != nil {
+			metaParts = append(metaParts, fmt.Sprintf("%dms", *latency))
+		}
+		if len(metaParts) > 0 {
+			statusTitle += "（" + strings.Join(metaParts, " · ") + "）"
+		}
+		statusDesc = fmt.Sprintf("目标地址：%s · 上次同步：%s · %s · 已自动过滤公开站与纯 XXX (6000) 站点。", sanitizedHost, lastSync, musicNote)
+	}
+
+	trialMTypeOptions := []pluginsdk.UIOption{
+		{Label: "全部类型", Value: ""},
+		{Label: "电影", Value: "movie"},
+		{Label: "剧集", Value: "tv"},
+	}
+	if cfg.MusicEnabled {
+		trialMTypeOptions = append(trialMTypeOptions, pluginsdk.UIOption{Label: "音乐", Value: "music"})
+	}
+
+	trialIndexerOptions := make([]pluginsdk.UIOption, 0, len(matrixRows)+1)
+	trialIndexerOptions = append(trialIndexerOptions, pluginsdk.UIOption{Label: "全部可用索引器", Value: ""})
+	for _, r := range matrixRows {
+		trialIndexerOptions = append(trialIndexerOptions, pluginsdk.UIOption{
+			Label: fmt.Sprintf("%s (%s)", r.Name, r.IndexerID),
+			Value: r.IndexerID,
+		})
+	}
+
+	previewBaseHost := nonEmptyString(strings.TrimRight(sanitizedHost, "/"), "http://<prowlarr-host>:9696")
+	exportRows := make([]map[string]any, 0, len(matrixRows))
+	for _, r := range matrixRows {
+		catCSV := categoryParamCSV(r.Categories, cfg.MusicEnabled)
+		rssTemplate := fmt.Sprintf(
+			"%s/api/v1/indexer/%s/newznab?t=search&apikey=***&cat=%s&q={keyword}",
+			previewBaseHost,
+			url.PathEscape(strings.TrimSpace(r.IndexerID)),
+			catCSV,
+		)
+		exportRows = append(exportRows, map[string]any{
+			"name":         r.Name,
+			"domain":       r.Domain,
+			"privacy":      r.Privacy,
+			"categories":   r.Categories,
+			"synced":       r.Synced,
+			"rss_template": SanitizeURL(rssTemplate, cfg.APIKey),
+		})
+	}
+
+	apiKeyPlaceholder := "在 Prowlarr 设置 -> 通用 -> API Key 中获取"
+	if cfg.APIKey != "" {
+		apiKeyPlaceholder = "已保存密钥（留空保持不变，输入新值覆盖）"
+	}
+
+	sandboxMediaScope := "movie/tv"
+	if cfg.MusicEnabled {
+		sandboxMediaScope = "movie/tv/music"
 	}
 
 	return &pluginsdk.UISchema{
@@ -317,16 +425,15 @@ func (p *ProwlarrPlugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error
 		PluginID:      pluginID,
 		Title:         defaultPluginName,
 		Subtitle:      "Prowlarr 私有/半私有索引器 · Torznab RSS 桥 · NeoLex v2 试搜",
-		RenderMode:    pluginsdk.RenderModeHybrid,
-		ESMEntry:      "ui/dist/index.mjs",
+		RenderMode:    pluginsdk.RenderModeJSONSchema,
 		KPIs: []pluginsdk.KPICard{
 			{
 				ID:    "indexers",
 				Label: "可用索引器",
 				Value: strconv.Itoa(idxCount),
 				Unit:  "站点",
-				Hint:  fmt.Sprintf("%d 私有 / %d 半私有", privCount, semiCount),
-				Tone:  tone,
+				Hint:  fmt.Sprintf("%d 私有 / %d 半私有 · %d 已接入 Neo", privCount, semiCount, syncedCount),
+				Tone:  kpiTone,
 			},
 			{
 				ID:    "mcp_tools",
@@ -345,8 +452,8 @@ func (p *ProwlarrPlugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error
 			{
 				ID:    "permissions",
 				Label: "权限快照",
-				Value: "8 Grants",
-				Hint:  "kv · config · site:read · media:recognize · ui:esm",
+				Value: "7 Grants",
+				Hint:  "kv · config · site:read · media:recognize · metadata:read",
 				Tone:  "neutral",
 			},
 		},
@@ -357,6 +464,33 @@ func (p *ProwlarrPlugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error
 				Variant:      "primary",
 				Action:       "/sync",
 				Method:       http.MethodPost,
+				Payload:      map[string]any{"trigger": "ui"},
+				RefreshAfter: true,
+			},
+			{
+				ID:           "test_connection",
+				Label:        "测试连接",
+				Variant:      "secondary",
+				Action:       "/test",
+				Method:       http.MethodPost,
+				Payload:      map[string]any{"source": "saved"},
+				RefreshAfter: true,
+			},
+			{
+				ID:           "export_overlay",
+				Label:        "生成 neo.sites.json 热更包",
+				Variant:      "tonal",
+				Action:       "/export-overlay",
+				Method:       http.MethodPost,
+				Payload:      map[string]any{"trigger": "ui"},
+				RefreshAfter: true,
+			},
+			{
+				ID:           "refresh_status",
+				Label:        "刷新状态",
+				Variant:      "ghost",
+				Action:       "/status",
+				Method:       http.MethodGet,
 				RefreshAfter: true,
 			},
 		},
@@ -367,9 +501,16 @@ func (p *ProwlarrPlugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error
 				Badge: strconv.Itoa(idxCount),
 				Sections: []pluginsdk.UISection{
 					{
+						ID:          "service_status_alert",
+						Title:       statusTitle,
+						Description: statusDesc,
+						Kind:        pluginsdk.SectionKindAlert,
+						Tone:        statusTone,
+					},
+					{
 						ID:          "indexers_table",
 						Title:       "Torznab 索引器列表",
-						Description: "仅保留 private / semiPrivate 站点；上次同步：" + nonEmptyString(stats.LastUpdate, "尚未同步"),
+						Description: "仅保留 private / semiPrivate 站点；上次同步：" + lastSync,
 						Kind:        pluginsdk.SectionKindDataTable,
 						DataAction:  "/status",
 						DataPath:    "indexers",
@@ -377,16 +518,160 @@ func (p *ProwlarrPlugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error
 						Columns: []pluginsdk.UITableColumn{
 							{Key: "name", Label: "索引器"},
 							{Key: "privacy", Label: "隐私", Type: "badge"},
+							{Key: "indexer_id", Label: "ID", Mono: true},
 							{Key: "domain", Label: "虚拟域名", Mono: true},
 							{Key: "categories", Label: "分类", Type: "tags"},
 							{Key: "synced", Label: "Neo 站点", Type: "boolean"},
 						},
 					},
 					{
+						ID:          "recent_logs_table",
+						Title:       "实时日志",
+						Description: "最近 80 条脱敏运行日志（已自动隐藏 API 密钥与 URL 凭据）",
+						Kind:        pluginsdk.SectionKindDataTable,
+						DataAction:  "/status",
+						DataPath:    "logs",
+						EmptyText:   "暂无运行日志",
+						Columns: []pluginsdk.UITableColumn{
+							{Key: "timestamp", Label: "时间", Mono: true},
+							{Key: "level", Label: "级别", Type: "badge"},
+							{Key: "message", Label: "日志内容"},
+						},
+					},
+					{
 						ID:       "live_logs",
-						Title:    "实时日志",
+						Title:    "宿主完整日志流",
 						Kind:     pluginsdk.SectionKindLogStream,
 						LogScope: "plugin:" + pluginID,
+					},
+				},
+			},
+			{
+				ID:    "sandbox",
+				Label: "实时试搜沙盒 (NeoLex v2)",
+				Sections: []pluginsdk.UISection{
+					{
+						ID:          "sandbox_info_alert",
+						Title:       "NeoLex v2 媒体识别 + Prowlarr Torznab 聚合试搜",
+						Description: "支持中文片名、英文片名与 IMDb ID（tt 开头）：自动调用宿主 NeoLex v2 识别提取英文标题/IMDb ID，按所选媒体类型（" + sandboxMediaScope + "）实时搜索已同步的私有/半私有索引器，并对命中结果附加 NeoLex v2 识别标签。",
+						Kind:        pluginsdk.SectionKindAlert,
+						Tone:        "info",
+					},
+					{
+						ID:          "prowlarr_trial_form",
+						Title:       "试搜参数",
+						Description: "输入关键词并选择筛选条件后，点击下方按钮立即试搜（试搜参数不会覆盖插件配置）",
+						Kind:        pluginsdk.SectionKindForm,
+						DataAction:  "/config",
+						Fields: []pluginsdk.UIFormField{
+							{
+								Key:         "trial_keyword",
+								Label:       "搜索关键词或 IMDb ID",
+								Type:        "text",
+								Placeholder: "例如 The Matrix、流浪地球 或 tt0133093",
+								Default:     "",
+								ColSpan:     2,
+							},
+							{
+								Key:     "trial_mtype",
+								Label:   "媒体类型",
+								Type:    "select",
+								Default: "",
+								Options: trialMTypeOptions,
+							},
+							{
+								Key:     "trial_indexer",
+								Label:   "指定索引器",
+								Type:    "select",
+								Default: "",
+								Options: trialIndexerOptions,
+							},
+						},
+					},
+					{
+						ID:   "sandbox_actions",
+						Kind: pluginsdk.SectionKindActionBar,
+						Actions: []pluginsdk.UIActionButton{
+							{
+								ID:              "run_trial_search",
+								Label:           "立即试搜 (NeoLex v2)",
+								Variant:         "primary",
+								Action:          "/trial-search",
+								Method:          http.MethodPost,
+								Payload:         nil,
+								OpensDryRunView: true,
+							},
+						},
+					},
+					{
+						ID:          "trial_results_table",
+						Title:       "实时试搜结果（NeoLex v2 增强）",
+						Description: "展示命中的种子标题、来源索引器、体积、做种/下载数、NeoLex 识别标签与发布时间",
+						Kind:        pluginsdk.SectionKindDryRunTable,
+						EmptyText:   "在上方输入关键词并点击「立即试搜 (NeoLex v2)」",
+						Columns: []pluginsdk.UITableColumn{
+							{Key: "title", Label: "资源标题"},
+							{Key: "indexer", Label: "索引器", Type: "badge"},
+							{Key: "size", Label: "体积", Type: "bytes"},
+							{Key: "seeders", Label: "做种", Mono: true},
+							{Key: "peers", Label: "下载", Mono: true},
+							{Key: "media_tag", Label: "NeoLex 识别", Type: "badge"},
+							{Key: "pubdate", Label: "发布时间", Mono: true},
+						},
+					},
+				},
+			},
+			{
+				ID:    "export",
+				Label: "站点热更与 RSS 接入",
+				Badge: strconv.Itoa(syncedCount),
+				Sections: []pluginsdk.UISection{
+					{
+						ID:          "export_guide_alert",
+						Title:       "Neo 站点热更包与安全凭据边界说明",
+						Description: "插件遵循 Neo 只读站点权限（site:read）边界，不直接写入站点表。请通过管理员接口 POST /export-overlay 生成 neo.sites.json 与 SHA-256 校验 manifest.json，并放入宿主 <CONFIG_DIR>/sites/ 即可热加载进全局搜索与 RSS 订阅；单个索引器的含密钥 Torznab 地址仅由管理员按需调用 GET /rss-url?indexer_id=<id> 生成，UISchema 与 /status 永不暴露明文 API 密钥。",
+						Kind:        pluginsdk.SectionKindAlert,
+						Tone:        "info",
+					},
+					{
+						ID:   "export_actions",
+						Kind: pluginsdk.SectionKindActionBar,
+						Actions: []pluginsdk.UIActionButton{
+							{
+								ID:           "export_neo_sites",
+								Label:        "生成 neo.sites.json 与 manifest.json",
+								Variant:      "primary",
+								Action:       "/export-overlay",
+								Method:       http.MethodPost,
+								Payload:      map[string]any{"trigger": "ui"},
+								RefreshAfter: true,
+							},
+							{
+								ID:           "resync_indexers_export",
+								Label:        "重新同步索引器",
+								Variant:      "secondary",
+								Action:       "/sync",
+								Method:       http.MethodPost,
+								Payload:      map[string]any{"trigger": "ui"},
+								RefreshAfter: true,
+							},
+						},
+					},
+					{
+						ID:          "export_preview_table",
+						Title:       "Torznab 站点接入预览",
+						Description: "以下 Torznab 地址模板均已脱敏（apikey=***），完整凭据仅在管理员调用 /export-overlay 或 /rss-url 时按需生成",
+						Kind:        pluginsdk.SectionKindDataTable,
+						EmptyText:   "暂无可预览的索引器，请先点击「重新同步索引器」",
+						Rows:        exportRows,
+						Columns: []pluginsdk.UITableColumn{
+							{Key: "name", Label: "站点名称"},
+							{Key: "domain", Label: "虚拟域名", Mono: true},
+							{Key: "privacy", Label: "隐私", Type: "badge"},
+							{Key: "categories", Label: "分类", Type: "tags"},
+							{Key: "synced", Label: "已接入 Neo", Type: "boolean"},
+							{Key: "rss_template", Label: "Torznab 地址模板（已脱敏）", Mono: true},
+						},
 					},
 				},
 			},
@@ -397,17 +682,81 @@ func (p *ProwlarrPlugin) UISchema(_ context.Context) (*pluginsdk.UISchema, error
 					{
 						ID:           "prowlarr_config_form",
 						Title:        "Prowlarr 服务与过滤配置",
+						Description:  "修改后点击「保存配置」立即热生效；API 密钥仅写入宿主安全配置，界面永不回显明文",
 						Kind:         pluginsdk.SectionKindForm,
 						DataAction:   "/config",
 						SubmitAction: "/config",
 						SubmitMethod: http.MethodPost,
 						Fields: []pluginsdk.UIFormField{
-							{Key: "enabled", Label: "启用插件", Type: "boolean", Default: cfg.Enabled},
-							{Key: "music_enabled", Label: "启用音乐分类 (3000-3999)", Type: "boolean", Default: cfg.MusicEnabled},
-							{Key: "host", Label: "服务器地址", Type: "text", Required: true, Placeholder: "http://192.168.1.10:9696", Default: cfg.Host},
-							{Key: "api_key", Label: "API 密钥", Type: "password", Placeholder: "留空保持现有密钥不变"},
-							{Key: "cron", Label: "定时同步周期 (Cron)", Type: "cron", Placeholder: defaultCronExpr, Default: nonEmptyString(cfg.Cron, defaultCronExpr)},
-							{Key: "proxy", Label: "使用环境代理", Type: "boolean", Default: cfg.Proxy},
+							{
+								Key:     "enabled",
+								Label:   "启用插件",
+								Type:    "boolean",
+								Help:    "启用后激活定时同步任务 (Cron)、MCP 只读工具与工作流动作节点",
+								Default: cfg.Enabled,
+							},
+							{
+								Key:     "music_enabled",
+								Label:   "启用音乐分类 (3000-3999)",
+								Type:    "boolean",
+								Help:    "开启后保留纯音乐索引器并在搜索及 RSS 分类中包含 3000 (Audio)",
+								Default: cfg.MusicEnabled,
+							},
+							{
+								Key:         "host",
+								Label:       "服务器地址",
+								Type:        "text",
+								Required:    true,
+								Placeholder: "http://192.168.1.10:9696",
+								Help:        "Prowlarr 服务地址（需以 http:// 或 https:// 开头，建议填写内网直连地址）",
+								Default:     sanitizedHost,
+							},
+							{
+								Key:         "api_key",
+								Label:       "API 密钥",
+								Type:        "password",
+								Placeholder: apiKeyPlaceholder,
+								Help:        "用于向 Prowlarr 发起 X-Api-Key 认证；留空保存将保留现有密钥不变",
+								Default:     "",
+							},
+							{
+								Key:         "cron",
+								Label:       "定时同步周期 (Cron)",
+								Type:        "cron",
+								Placeholder: defaultCronExpr,
+								Help:        "标准 5 段 Cron 表达式（如 0 */12 * * * 表示每 12 小时自动同步索引器）",
+								Default:     nonEmptyString(cfg.Cron, defaultCronExpr),
+							},
+							{
+								Key:     "proxy",
+								Label:   "使用环境代理",
+								Type:    "boolean",
+								Help:    "默认关闭以直连局域网 Prowlarr；仅当需通过环境变量 HTTP_PROXY 访问时开启",
+								Default: cfg.Proxy,
+							},
+						},
+					},
+					{
+						ID:   "config_actions",
+						Kind: pluginsdk.SectionKindActionBar,
+						Actions: []pluginsdk.UIActionButton{
+							{
+								ID:      "test_form_connection",
+								Label:   "测试连接（使用上方配置）",
+								Variant: "secondary",
+								Action:  "/test",
+								Method:  http.MethodPost,
+								Payload: nil,
+							},
+							{
+								ID:           "sync_now_from_config",
+								Label:        "立即同步索引器",
+								Variant:      "tonal",
+								Action:       "/sync",
+								Method:       http.MethodPost,
+								Payload:      map[string]any{"trigger": "ui"},
+								RefreshAfter: true,
+							},
 						},
 					},
 				},
@@ -540,7 +889,7 @@ func (p *ProwlarrPlugin) handleStatus(ctx context.Context) *pluginsdk.ActionResp
 		"plugin_name":       defaultPluginName,
 		"version":           pluginVersion,
 		"api_version":       pluginsdk.CurrentAPIVersion,
-		"render_mode":       pluginsdk.RenderModeHybrid,
+		"render_mode":       pluginsdk.RenderModeJSONSchema,
 		"enabled":           cfg.Enabled,
 		"configured":        ValidateHost(cfg.Host) == "" && cfg.APIKey != "",
 		"host":              SanitizeURL(cfg.Host, cfg.APIKey),
@@ -575,9 +924,13 @@ func (p *ProwlarrPlugin) handleGetConfig() *pluginsdk.ActionResponse {
 		"host":           SanitizeURL(cfg.Host, cfg.APIKey),
 		"has_api_key":    cfg.APIKey != "",
 		"api_key_masked": maskSecret(cfg.APIKey),
+		"api_key":        "",
 		"proxy":          cfg.Proxy,
 		"cron":           nonEmptyString(cfg.Cron, defaultCronExpr),
 		"music_enabled":  cfg.MusicEnabled,
+		"trial_keyword":  "",
+		"trial_mtype":    "",
+		"trial_indexer":  "",
 	})
 }
 
@@ -889,21 +1242,23 @@ func (p *ProwlarrPlugin) handleExportOverlay(ctx context.Context) *pluginsdk.Act
 
 func (p *ProwlarrPlugin) handleTrialSearch(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
 	var body struct {
-		Keyword   string `json:"keyword"`
-		MType     string `json:"mtype"`
-		IndexerID string `json:"indexer_id"`
-		Page      int    `json:"page"`
+		Keyword      string `json:"keyword"`
+		MType        string `json:"mtype"`
+		IndexerID    string `json:"indexer_id"`
+		TrialKeyword string `json:"trial_keyword"`
+		TrialMType   string `json:"trial_mtype"`
+		TrialIndexer string `json:"trial_indexer"`
+		Page         int    `json:"page"`
 	}
 	if err := req.DecodeJSON(&body); err != nil {
 		return pluginsdk.Fail("无效的试搜参数: " + err.Error())
 	}
-	rawKeyword := strings.TrimSpace(body.Keyword)
-	if rawKeyword == "" {
-		rawKeyword = strings.TrimSpace(req.Query["keyword"])
-	}
+	rawKeyword := firstNonEmpty(body.Keyword, body.TrialKeyword, req.Query["keyword"], req.Query["trial_keyword"])
 	if rawKeyword == "" {
 		return pluginsdk.Fail("请输入搜索关键词或 IMDb ID")
 	}
+	mtype := firstNonEmpty(body.MType, body.TrialMType, req.Query["mtype"], req.Query["trial_mtype"])
+	indexerID := firstNonEmpty(body.IndexerID, body.TrialIndexer, req.Query["indexer_id"], req.Query["trial_indexer"])
 
 	p.mu.RLock()
 	cfg := p.cfg
@@ -915,22 +1270,23 @@ func (p *ProwlarrPlugin) handleTrialSearch(ctx context.Context, req *pluginsdk.A
 	}
 
 	effectiveKeyword, recNote := p.resolveEffectiveKeyword(ctx, hostClient, rawKeyword)
-	items, err := p.executeSearch(ctx, effectiveKeyword, body.IndexerID, body.MType, body.Page, false)
+	items, err := p.executeSearch(ctx, effectiveKeyword, indexerID, mtype, body.Page, false)
 	if err != nil {
 		return pluginsdk.Fail(SanitizeURL(err.Error(), cfg.APIKey))
 	}
 
 	enriched := p.enrichWithNeoLex(ctx, hostClient, items)
-	p.log("INFO", fmt.Sprintf("NeoLex v2 识别完成 query=%q effective=%q hits=%d enriched=%d", rawKeyword, effectiveKeyword, len(items), enriched), cfg.APIKey)
+	trialItems := buildTrialSearchItems(items)
+	p.log("INFO", fmt.Sprintf("NeoLex v2 识别完成 query=%q effective=%q hits=%d enriched=%d", rawKeyword, effectiveKeyword, len(trialItems), enriched), cfg.APIKey)
 
 	return pluginsdk.OK(map[string]any{
 		"keyword":           rawKeyword,
 		"effective_keyword": effectiveKeyword,
 		"neolex_hint":       recNote,
-		"total":             len(items),
+		"total":             len(trialItems),
 		"enriched_count":    enriched,
-		"items":             items,
-	}, fmt.Sprintf("试搜完成，共 %d 条结果（NeoLex v2 识别 %d 条）", len(items), enriched))
+		"items":             trialItems,
+	}, fmt.Sprintf("试搜完成：命中 %d 条结果（NeoLex 识别：%s）", len(trialItems), formatNeoLexSummary(recNote, enriched)))
 }
 
 func (p *ProwlarrPlugin) handleWorkflowSearch(ctx context.Context, req *pluginsdk.ActionRequest) *pluginsdk.ActionResponse {
@@ -1445,4 +1801,89 @@ func toIntAny(v any, fallback int) int {
 		}
 	}
 	return fallback
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if trimmed := strings.TrimSpace(v); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func buildTrialSearchItems(items []TorrentItem) []TrialSearchItem {
+	out := make([]TrialSearchItem, 0, len(items))
+	for _, it := range items {
+		indexerName := strings.TrimPrefix(strings.TrimSpace(it.SiteName), defaultPluginName+"-")
+		if indexerName == "" {
+			indexerName = firstNonEmpty(it.SiteName, it.IndexerID)
+		}
+		out = append(out, TrialSearchItem{
+			TorrentItem: it,
+			Indexer:     indexerName,
+			MediaTag:    formatMediaTag(it.NeoLex),
+			MediaInfo:   it.NeoLex,
+		})
+	}
+	return out
+}
+
+func formatMediaTag(info *NeoLexInfo) string {
+	if info == nil {
+		return ""
+	}
+	var typeLabel string
+	switch strings.ToLower(strings.TrimSpace(info.Type)) {
+	case "movie", "电影":
+		typeLabel = "电影"
+	case "tv", "电视剧", "剧集":
+		typeLabel = "剧集"
+	case "music", "音乐":
+		typeLabel = "音乐"
+	default:
+		typeLabel = strings.TrimSpace(info.Type)
+	}
+
+	name := firstNonEmpty(info.Title, info.EnTitle)
+	year := strings.TrimSpace(info.Year)
+	if name != "" && year != "" {
+		name = fmt.Sprintf("%s (%s)", name, year)
+	}
+	if info.Season != nil && *info.Season > 0 {
+		epPart := fmt.Sprintf("S%02d", *info.Season)
+		if info.Episode != nil && *info.Episode > 0 {
+			epPart = fmt.Sprintf("S%02dE%02d", *info.Season, *info.Episode)
+		}
+		if name != "" {
+			name += " " + epPart
+		} else {
+			name = epPart
+		}
+	}
+
+	switch {
+	case typeLabel != "" && name != "":
+		return typeLabel + " · " + name
+	case name != "":
+		return name
+	case typeLabel != "":
+		return typeLabel
+	default:
+		return strings.TrimSpace(info.Resolution)
+	}
+}
+
+func formatNeoLexSummary(recNote string, enriched int) string {
+	note := strings.TrimSpace(recNote)
+	switch {
+	case note != "" && enriched > 0:
+		return fmt.Sprintf("%s；已增强 %d 条", note, enriched)
+	case note != "":
+		return note
+	case enriched > 0:
+		return fmt.Sprintf("已增强 %d 条", enriched)
+	default:
+		return "0 条"
+	}
 }

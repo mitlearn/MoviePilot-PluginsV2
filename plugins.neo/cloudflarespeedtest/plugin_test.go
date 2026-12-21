@@ -34,8 +34,11 @@ func TestManifestValidation(t *testing.T) {
 	if len(m.SidebarNav) != 0 {
 		t.Fatalf("expected no sidebar_nav, got %d", len(m.SidebarNav))
 	}
-	if len(m.Permissions) != 8 {
-		t.Fatalf("expected 8 permissions, got %d (%v)", len(m.Permissions), m.Permissions)
+	if len(m.Permissions) != 7 {
+		t.Fatalf("expected 7 permissions (without ui:esm), got %d (%v)", len(m.Permissions), m.Permissions)
+	}
+	if m.HasPermission(pluginsdk.PermUIESM) {
+		t.Fatalf("manifest must not declare ui:esm in json_schema mode: %v", m.Permissions)
 	}
 	if !m.HTTPProxy.Enabled || len(m.HTTPProxy.Routes) != 7 {
 		t.Fatalf("unexpected http_proxy routes: %+v", m.HTTPProxy)
@@ -47,14 +50,11 @@ func TestManifestValidation(t *testing.T) {
 		t.Fatalf("unexpected extensions: mcp=%d wf=%d exports=%d cron=%d",
 			len(m.MCPTools), len(m.WorkflowActions), len(m.Exports), len(m.CronJobs))
 	}
-	if m.UI.Mode != pluginsdk.RenderModeHybrid {
-		t.Fatalf("expected hybrid UI mode, got %s", m.UI.Mode)
+	if m.UI.Mode != pluginsdk.RenderModeJSONSchema {
+		t.Fatalf("expected json_schema UI mode, got %s", m.UI.Mode)
 	}
-	if m.UI.IframeEntry != "ui/panel.html" || strings.HasSuffix(strings.ToLower(m.UI.IframeEntry), "/index.html") {
-		t.Fatalf("expected non-index.html iframe_entry (ui/panel.html) to avoid http.ServeFile 301 redirect, got %q", m.UI.IframeEntry)
-	}
-	if st, err := os.Stat(m.UI.IframeEntry); err != nil || st.IsDir() {
-		t.Fatalf("iframe_entry file missing or directory: %q (%v)", m.UI.IframeEntry, err)
+	if m.UI.ESMEntry != "" || m.UI.ESMCSS != "" || m.UI.IframeEntry != "" || m.UI.MountProtocol != "" {
+		t.Fatalf("expected empty custom UI fields in json_schema mode, got %+v", m.UI)
 	}
 }
 
@@ -670,8 +670,8 @@ func TestPluginEndToEndRoutesSecurityAndSpeedtest(t *testing.T) {
 	if strings.Contains(string(statusResp.Body), "superSecretPwd") {
 		t.Fatalf("/status leaked proxy password!")
 	}
-	if !strings.Contains(string(statusResp.Body), `"in_sync":true`) || !strings.Contains(string(statusResp.Body), `"primary_ip":"104.16.132.229"`) {
-		t.Fatalf("/status missing synced state: %s", string(statusResp.Body))
+	if !strings.Contains(string(statusResp.Body), `"in_sync":true`) || !strings.Contains(string(statusResp.Body), `"primary_ip":"104.16.132.229"`) || !strings.Contains(string(statusResp.Body), `"render_mode":"json_schema"`) {
+		t.Fatalf("/status missing synced json_schema state: %s", string(statusResp.Body))
 	}
 
 	// 7. POST /hosts/apply picking second IPv4 preserves IPv6
@@ -730,7 +730,7 @@ func TestPluginEndToEndRoutesSecurityAndSpeedtest(t *testing.T) {
 		t.Fatalf("/mcp/list_cfst_results failed: %s", string(mcpRes.Body))
 	}
 	schema, err := p.UISchema(ctx)
-	if err != nil || schema.RenderMode != pluginsdk.RenderModeHybrid || len(schema.KPIs) != 4 || len(schema.Tabs) != 3 {
+	if err != nil || schema.RenderMode != pluginsdk.RenderModeJSONSchema || schema.ESMEntry != "" || len(schema.KPIs) != 4 || len(schema.Tabs) != 3 {
 		t.Fatalf("unexpected UISchema: err=%v schema=%+v", err, schema)
 	}
 	if en, _, jobs := p.RuntimeStatus(ctx); !en || len(jobs) != 1 {
@@ -968,6 +968,138 @@ func TestDockerHostsMountDetectionAndStartupReconcile(t *testing.T) {
 	}
 	if p.reconcileDockerHostsOnce(context.Background()) {
 		t.Fatalf("expected second reconcileDockerHostsOnce call to be a no-op once in sync")
+	}
+}
+
+func TestDeclarativeConfigPayloadExtraDomainsTextAndStringSiteIDs(t *testing.T) {
+	ctx := context.Background()
+	tmpDir := t.TempDir()
+	hostsFile := filepath.Join(tmpDir, "hosts")
+	if err := os.WriteFile(hostsFile, []byte("127.0.0.1 localhost\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	p := NewCFSTPlugin()
+	p.siteListFn = func(_ context.Context) ([]pluginsdk.SiteSummary, error) {
+		return []pluginsdk.SiteSummary{
+			{ID: 10, Name: "SiteTen", Domain: "ten.example.org", Enabled: true},
+			{ID: 20, Name: "SiteTwenty", Domain: "twenty.example.org", Enabled: true},
+		}, nil
+	}
+	if _, err := p.Init(ctx, nil, pluginsdk.InitRequest{
+		PluginID: pluginID,
+		DataDir:  tmpDir,
+		Config: map[string]any{
+			"hosts_path":          hostsFile,
+			"extra_domains":       []string{"old.example.org"},
+			"download_proxy_host": "http://user:topSecretProxy99@127.0.0.1:7890",
+		},
+	}); err != nil {
+		t.Fatalf("Init failed: %v", err)
+	}
+	defer func() { _ = p.Stop(ctx) }()
+
+	// 1. GET /config exposes extra_domains_text alongside extra_domains and non-nil selected_site_ids
+	getResp := p.HandleAction(ctx, &pluginsdk.ActionRequest{Method: http.MethodGet, Action: "/config", Role: "admin"})
+	if !strings.Contains(string(getResp.Body), `"extra_domains_text":"old.example.org"`) || !strings.Contains(string(getResp.Body), `"selected_site_ids":[]`) {
+		t.Fatalf("GET /config missing extra_domains_text or selected_site_ids: %s", string(getResp.Body))
+	}
+
+	// 2. POST /config with DeclarativeRenderer payload: string selected_site_ids + extra_domains_text overrides stale extra_domains
+	postResp := p.HandleAction(ctx, &pluginsdk.ActionRequest{
+		Method: http.MethodPost,
+		Action: "/config",
+		Body: []byte(`{
+			"selected_site_ids": ["10", "20"],
+			"extra_domains": ["old.example.org"],
+			"extra_domains_text": "a.example.org\n# comment\nb.example.org"
+		}`),
+		Role: "admin",
+	})
+	if !strings.Contains(string(postResp.Body), `"success":true`) {
+		t.Fatalf("POST /config with DeclarativeRenderer payload failed: %s", string(postResp.Body))
+	}
+
+	p.mu.RLock()
+	gotIDs := append([]int64(nil), p.cfg.SelectedSiteIDs...)
+	gotExtra := append([]string(nil), p.cfg.ExtraDomains...)
+	p.mu.RUnlock()
+
+	if len(gotIDs) != 2 || gotIDs[0] != 10 || gotIDs[1] != 20 {
+		t.Fatalf("expected SelectedSiteIDs=[10 20], got %v", gotIDs)
+	}
+	if len(gotExtra) != 2 || gotExtra[0] != "a.example.org" || gotExtra[1] != "b.example.org" {
+		t.Fatalf("expected ExtraDomains=[a.example.org b.example.org], got %v", gotExtra)
+	}
+
+	getAfter := p.HandleAction(ctx, &pluginsdk.ActionRequest{Method: http.MethodGet, Action: "/config", Role: "admin"})
+	if !strings.Contains(string(getAfter.Body), `"extra_domains_text":"a.example.org\nb.example.org"`) {
+		t.Fatalf("GET /config after save missing updated extra_domains_text: %s", string(getAfter.Body))
+	}
+
+	// 3. Clearing textarea (extra_domains_text: "") clears ExtraDomains even when stale extra_domains is present
+	clearResp := p.HandleAction(ctx, &pluginsdk.ActionRequest{
+		Method: http.MethodPost,
+		Action: "/config",
+		Body:   []byte(`{"extra_domains":["a.example.org"],"extra_domains_text":""}`),
+		Role:   "admin",
+	})
+	if !strings.Contains(string(clearResp.Body), `"success":true`) || !strings.Contains(string(clearResp.Body), `"extra_domains_text":""`) {
+		t.Fatalf("clearing extra_domains_text failed: %s", string(clearResp.Body))
+	}
+
+	// 4. Callers posting ONLY extra_domains (without extra_domains_text) continue to work identically
+	legacyResp := p.HandleAction(ctx, &pluginsdk.ActionRequest{
+		Method: http.MethodPost,
+		Action: "/config",
+		Body:   []byte(`{"extra_domains":["legacy.example.org"]}`),
+		Role:   "admin",
+	})
+	if !strings.Contains(string(legacyResp.Body), `"success":true`) || !strings.Contains(string(legacyResp.Body), `"extra_domains_text":"legacy.example.org"`) {
+		t.Fatalf("legacy extra_domains-only POST failed: %s", string(legacyResp.Body))
+	}
+
+	// 5. UISchema never leaks plaintext download_proxy_host secret and all POST buttons emit non-empty payload
+	schema, err := p.UISchema(ctx)
+	if err != nil {
+		t.Fatalf("UISchema failed: %v", err)
+	}
+	schemaBytes, err := json.Marshal(schema)
+	if err != nil {
+		t.Fatalf("marshal UISchema failed: %v", err)
+	}
+	if strings.Contains(string(schemaBytes), "topSecretProxy99") {
+		t.Fatalf("UISchema leaked plaintext download_proxy_host secret!")
+	}
+	var rawSchema struct {
+		HeaderActions []map[string]any `json:"header_actions"`
+		Tabs          []struct {
+			Sections []struct {
+				Actions []map[string]any `json:"actions"`
+			} `json:"sections"`
+		} `json:"tabs"`
+	}
+	if err := json.Unmarshal(schemaBytes, &rawSchema); err != nil {
+		t.Fatalf("unmarshal raw UISchema failed: %v", err)
+	}
+	checkNonFormPostButtons := func(buttons []map[string]any) {
+		for _, btn := range buttons {
+			method, _ := btn["method"].(string)
+			if method != http.MethodPost {
+				continue
+			}
+			id, _ := btn["id"].(string)
+			pl, ok := btn["payload"].(map[string]any)
+			if !ok || len(pl) == 0 {
+				t.Fatalf("POST action button %q must serialize a non-empty payload so DeclarativeRenderer does not post formValues", id)
+			}
+		}
+	}
+	checkNonFormPostButtons(rawSchema.HeaderActions)
+	for _, tab := range rawSchema.Tabs {
+		for _, sec := range tab.Sections {
+			checkNonFormPostButtons(sec.Actions)
+		}
 	}
 }
 

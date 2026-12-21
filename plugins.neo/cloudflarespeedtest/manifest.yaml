@@ -21,7 +21,6 @@ permissions:
   - site:read
   - metadata:read
   - notify:send
-  - ui:esm
 resources:
   max_memory_mb: 256
 http_proxy:
@@ -143,8 +142,4 @@ cron_jobs:
     name: "定时 Cloudflare IP 优选"
     expr: "0 4 * * *"
 ui:
-  mode: hybrid
-  esm_entry: ui/dist/index.mjs
-  esm_css: ui/dist/style.css
-  iframe_entry: ui/panel.html
-  mount_protocol: mount
+  mode: json_schema

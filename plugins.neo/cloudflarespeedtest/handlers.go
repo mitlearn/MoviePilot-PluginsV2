@@ -150,7 +150,7 @@ func (p *CFSTPlugin) handleStatus(ctx context.Context) *pluginsdk.ActionResponse
 		"plugin_name": defaultPluginName,
 		"version":     pluginVersion,
 		"api_version": pluginsdk.CurrentAPIVersion,
-		"render_mode": pluginsdk.RenderModeHybrid,
+		"render_mode": pluginsdk.RenderModeJSONSchema,
 		"enabled":     cfg.Enabled,
 		"cron":        nonEmptyString(cfg.Cron, defaultCronExpr),
 		"ip_mode":     cfg.IPMode,
@@ -179,13 +179,26 @@ func (p *CFSTPlugin) handleStatus(ctx context.Context) *pluginsdk.ActionResponse
 
 func (p *CFSTPlugin) sanitizedConfigResponse(ctx context.Context, cfg PluginConfig) map[string]any {
 	rp := p.resolveProxy(ctx)
+	selectedIDs := cfg.SelectedSiteIDs
+	if selectedIDs == nil {
+		selectedIDs = []int64{}
+	}
+	selectedDomains := cfg.SelectedSiteDomains
+	if selectedDomains == nil {
+		selectedDomains = []string{}
+	}
+	extraDomains := cfg.ExtraDomains
+	if extraDomains == nil {
+		extraDomains = []string{}
+	}
 	return map[string]any{
 		"enabled":                 cfg.Enabled,
 		"cron":                    nonEmptyString(cfg.Cron, defaultCronExpr),
 		"notify":                  cfg.Notify,
-		"selected_site_ids":       cfg.SelectedSiteIDs,
-		"selected_site_domains":   cfg.SelectedSiteDomains,
-		"extra_domains":           cfg.ExtraDomains,
+		"selected_site_ids":       selectedIDs,
+		"selected_site_domains":   selectedDomains,
+		"extra_domains":           extraDomains,
+		"extra_domains_text":      strings.Join(extraDomains, "\n"),
 		"auto_update_hosts":       cfg.AutoUpdateHosts,
 		"hosts_path":              cfg.HostsPath,
 		"ip_mode":                 cfg.IPMode,
@@ -253,7 +266,13 @@ func (p *CFSTPlugin) handleSaveConfig(ctx context.Context, req *pluginsdk.Action
 	if v, ok := body["selected_site_ids"]; ok {
 		next.SelectedSiteIDs = toInt64SliceAny(v)
 	}
-	if v, ok := body["extra_domains"]; ok {
+	if v, ok := body["extra_domains_text"]; ok && v != nil {
+		valid, invalid := parseExtraDomainsText(toStringAny(v))
+		if len(invalid) > 0 {
+			return pluginsdk.Fail("额外自定义域名包含无效条目: " + strings.Join(invalid, ", "))
+		}
+		next.ExtraDomains = valid
+	} else if v, ok := body["extra_domains"]; ok {
 		valid, invalid := ParseExtraDomains(v)
 		if len(invalid) > 0 {
 			return pluginsdk.Fail("额外自定义域名包含无效条目: " + strings.Join(invalid, ", "))
@@ -1104,6 +1123,24 @@ func mustMarshalJSON(v any) []byte {
 		}
 	}
 	return []byte("{" + strings.Join(parts, ",") + "}")
+}
+
+func parseExtraDomainsText(raw string) (valid []string, invalid []string) {
+	lines := strings.Split(strings.ReplaceAll(raw, "\r\n", "\n"), "\n")
+	cleaned := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if idx := strings.IndexByte(line, '#'); idx >= 0 {
+			line = line[:idx]
+		}
+		line = strings.TrimSpace(line)
+		if line != "" {
+			cleaned = append(cleaned, line)
+		}
+	}
+	if len(cleaned) == 0 {
+		return []string{}, []string{}
+	}
+	return ParseExtraDomains(strings.Join(cleaned, "\n"))
 }
 
 func writeActionResponse(w http.ResponseWriter, resp *pluginsdk.ActionResponse) {

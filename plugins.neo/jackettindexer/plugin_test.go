@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 
@@ -25,8 +24,11 @@ func TestJackettManifestValidation(t *testing.T) {
 	if len(m.SidebarNav) != 0 {
 		t.Fatalf("expected no sidebar_nav, got %d", len(m.SidebarNav))
 	}
-	if len(m.Permissions) != 8 {
-		t.Fatalf("expected 8 permissions, got %d (%v)", len(m.Permissions), m.Permissions)
+	if len(m.Permissions) != 7 {
+		t.Fatalf("expected 7 permissions, got %d (%v)", len(m.Permissions), m.Permissions)
+	}
+	if m.HasPermission(pluginsdk.PermUIESM) {
+		t.Fatalf("expected ui:esm permission to be removed, got %v", m.Permissions)
 	}
 	if !m.HTTPProxy.Enabled || len(m.HTTPProxy.Routes) != 8 {
 		t.Fatalf("unexpected http_proxy config: %+v", m.HTTPProxy)
@@ -37,14 +39,11 @@ func TestJackettManifestValidation(t *testing.T) {
 	if len(m.MCPTools) != 2 || len(m.WorkflowActions) != 2 || len(m.Exports) != 3 {
 		t.Fatalf("unexpected extensions: mcp=%d wf=%d exports=%d", len(m.MCPTools), len(m.WorkflowActions), len(m.Exports))
 	}
-	if m.UI.Mode != pluginsdk.RenderModeHybrid {
-		t.Fatalf("expected hybrid UI mode, got %s", m.UI.Mode)
+	if m.UI.Mode != pluginsdk.RenderModeJSONSchema {
+		t.Fatalf("expected json_schema UI mode, got %s", m.UI.Mode)
 	}
-	if m.UI.IframeEntry != "ui/panel.html" || strings.HasSuffix(strings.ToLower(m.UI.IframeEntry), "/index.html") {
-		t.Fatalf("expected non-index.html iframe_entry (ui/panel.html) to avoid http.ServeFile 301 redirect, got %q", m.UI.IframeEntry)
-	}
-	if st, err := os.Stat(m.UI.IframeEntry); err != nil || st.IsDir() {
-		t.Fatalf("iframe_entry file missing or directory: %q (%v)", m.UI.IframeEntry, err)
+	if m.UI.ESMEntry != "" || m.UI.IframeEntry != "" {
+		t.Fatalf("expected empty esm_entry and iframe_entry for json_schema mode, got esm=%q iframe=%q", m.UI.ESMEntry, m.UI.IframeEntry)
 	}
 }
 
@@ -243,6 +242,24 @@ func TestJackettOverlayExportAndPluginActions(t *testing.T) {
 	if strings.Contains(string(statusResp.Body), apiKey) {
 		t.Fatalf("/status leaked raw apiKey")
 	}
+	if !strings.Contains(string(statusResp.Body), `"render_mode":"json_schema"`) {
+		t.Fatalf("/status missing json_schema render_mode: %s", string(statusResp.Body))
+	}
+
+	// GET /config returns declarative form baseline without leaking raw apiKey
+	cfgResp := p.HandleAction(ctx, &pluginsdk.ActionRequest{
+		Method: http.MethodGet,
+		Action: "/config",
+		Role:   "admin",
+	})
+	if strings.Contains(string(cfgResp.Body), apiKey) {
+		t.Fatalf("GET /config leaked raw apiKey")
+	}
+	for _, wantKey := range []string{`"api_key":""`, `"trial_keyword":""`, `"trial_mtype":""`, `"trial_indexer":""`} {
+		if !strings.Contains(string(cfgResp.Body), wantKey) {
+			t.Fatalf("GET /config missing %s: %s", wantKey, string(cfgResp.Body))
+		}
+	}
 
 	// /rss-url guard
 	userRSS := p.HandleAction(ctx, &pluginsdk.ActionRequest{
@@ -285,7 +302,7 @@ func TestJackettOverlayExportAndPluginActions(t *testing.T) {
 		t.Fatalf("unexpected neo.sites.json: %s", env.Data.NeoSitesJSON)
 	}
 
-	// /trial-search, /workflow/search, /workflow/poll_rss, /mcp/search_torrents, /mcp/list_indexers
+	// /trial-search with standard keys and DeclarativeRenderer form aliases
 	trialResp := p.HandleAction(ctx, &pluginsdk.ActionRequest{
 		Method: http.MethodPost,
 		Action: "/trial-search",
@@ -294,6 +311,32 @@ func TestJackettOverlayExportAndPluginActions(t *testing.T) {
 	})
 	if !strings.Contains(string(trialResp.Body), `"total":2`) {
 		t.Fatalf("/trial-search failed: %s", string(trialResp.Body))
+	}
+
+	aliasTrialResp := p.HandleAction(ctx, &pluginsdk.ActionRequest{
+		Method: http.MethodPost,
+		Action: "/trial-search",
+		Body:   []byte(`{"trial_keyword":"tt0133093","trial_mtype":"movie","trial_indexer":"iptorrents"}`),
+		Role:   "admin",
+	})
+	var aliasTrialEnv struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Total int              `json:"total"`
+			Items []map[string]any `json:"items"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(aliasTrialResp.Body, &aliasTrialEnv); err != nil || !aliasTrialEnv.Success || len(aliasTrialEnv.Data.Items) != 1 {
+		t.Fatalf("/trial-search with declarative aliases failed: err=%v body=%s", err, string(aliasTrialResp.Body))
+	}
+	if _, hasMediaTag := aliasTrialEnv.Data.Items[0]["media_tag"]; !hasMediaTag {
+		t.Fatalf("/trial-search item missing media_tag: %+v", aliasTrialEnv.Data.Items[0])
+	}
+	if sz, ok := aliasTrialEnv.Data.Items[0]["size"].(float64); !ok || sz <= 0 {
+		t.Fatalf("/trial-search item missing numeric size: %+v", aliasTrialEnv.Data.Items[0])
+	}
+	if gotTag := formatMediaTag(&NeoLexInfo{Type: "movie", Title: "The Matrix", Year: "1999"}); gotTag != "电影 · The Matrix (1999)" {
+		t.Fatalf("unexpected formatMediaTag output: %q", gotTag)
 	}
 
 	wfResp := p.HandleAction(ctx, &pluginsdk.ActionRequest{
@@ -325,9 +368,72 @@ func TestJackettOverlayExportAndPluginActions(t *testing.T) {
 		t.Fatalf("ServeProxyHTTP /ping failed: code=%d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// Test UISchema
+	// Test UISchema (json_schema native declarative UI, zero secret leakage)
 	schema, err := p.UISchema(ctx)
-	if err != nil || schema.RenderMode != pluginsdk.RenderModeHybrid || len(schema.KPIs) != 4 {
-		t.Fatalf("unexpected UISchema: err=%v schema=%+v", err, schema)
+	if err != nil {
+		t.Fatalf("UISchema failed: %v", err)
+	}
+	if schema.RenderMode != pluginsdk.RenderModeJSONSchema || schema.ESMEntry != "" {
+		t.Fatalf("expected json_schema with empty ESMEntry, got mode=%q esm=%q", schema.RenderMode, schema.ESMEntry)
+	}
+	if len(schema.KPIs) != 4 || len(schema.HeaderActions) != 4 || len(schema.Tabs) != 4 {
+		t.Fatalf("unexpected UISchema layout: kpis=%d header_actions=%d tabs=%d", len(schema.KPIs), len(schema.HeaderActions), len(schema.Tabs))
+	}
+	schemaBytes, err := json.Marshal(schema)
+	if err != nil {
+		t.Fatalf("marshal UISchema failed: %v", err)
+	}
+	if strings.Contains(string(schemaBytes), apiKey) {
+		t.Fatalf("UISchema leaked raw apiKey")
+	}
+	if !strings.Contains(string(schemaBytes), "apikey=***") {
+		t.Fatalf("UISchema missing sanitized Torznab template preview")
+	}
+	var rawSchema struct {
+		HeaderActions []map[string]any `json:"header_actions"`
+		Tabs          []struct {
+			Sections []struct {
+				Actions []map[string]any `json:"actions"`
+			} `json:"sections"`
+		} `json:"tabs"`
+	}
+	if err := json.Unmarshal(schemaBytes, &rawSchema); err != nil {
+		t.Fatalf("unmarshal raw UISchema failed: %v", err)
+	}
+	formSubmitButtons := map[string]bool{
+		"run_trial_search":     true,
+		"test_form_connection": true,
+	}
+	sawFormTestBtn := false
+	checkButtons := func(buttons []map[string]any) {
+		for _, btn := range buttons {
+			id, _ := btn["id"].(string)
+			if id == "test_form_connection" {
+				sawFormTestBtn = true
+				if refresh, _ := btn["refresh_after"].(bool); refresh {
+					t.Fatalf("test_form_connection must not set refresh_after=true (would wipe unsaved form inputs)")
+				}
+			}
+			if btn["method"] != http.MethodPost {
+				continue
+			}
+			pl, hasPayload := btn["payload"].(map[string]any)
+			if formSubmitButtons[id] {
+				if hasPayload && len(pl) > 0 {
+					t.Fatalf("form-submitting button %q must omit payload so DeclarativeRenderer posts formValues", id)
+				}
+			} else if !hasPayload || len(pl) == 0 {
+				t.Fatalf("non-form POST button %q must serialize a non-empty payload (not omitted by omitempty)", id)
+			}
+		}
+	}
+	checkButtons(rawSchema.HeaderActions)
+	for _, tab := range rawSchema.Tabs {
+		for _, sec := range tab.Sections {
+			checkButtons(sec.Actions)
+		}
+	}
+	if !sawFormTestBtn {
+		t.Fatalf("expected test_form_connection action button in UISchema")
 	}
 }

@@ -20,11 +20,11 @@
    - CFST 核心二进制自动按需安装与更新（GitHub 不可达时优雅保留现有本地二进制继续运行），下载默认自动继承系统 `GITHUB_PROXY` / `PROXY_HOST` / `HTTPS_PROXY` 环境变量并按 `GitHub 加速 -> 系统代理 -> 直连` 顺序回退（兼容 `http://`、`https://`、`socks5://`、`socks5h://`，全程脱敏不回显明文密码）。
    - 执行 `cfst` 子进程时自动剥离所有代理环境变量，确保测速真实反映本机直连 Cloudflare 路由。
 5. **生态扩展**：
-   - 定时任务（`speedtest`，支持热更新 Cron）、优选 IP 变动通知（`notify:send`）、工作流节点（`run_speedtest` / `apply_hosts`）、只读 MCP 工具（`get_cfst_status` / `list_cfst_results`）以及 Quiet Workbench Hybrid UI + `UISchemaPlugin` 声明式回退。
+   - 定时任务（`speedtest`，支持热更新 Cron）、优选 IP 变动通知（`notify:send`）、工作流节点（`run_speedtest` / `apply_hosts`）、只读 MCP 工具（`get_cfst_status` / `list_cfst_results`）以及原生 `UISchemaPlugin` 声明式 React 界面（`ui.mode: json_schema`，零 iframe、零 `302` 重定向）。
 
-## 权限清单（8 项）
+## 权限清单（7 项）
 
-`kv:read` · `kv:write` · `config:read` · `config:write` · `site:read` · `metadata:read` · `notify:send` · `ui:esm`
+`kv:read` · `kv:write` · `config:read` · `config:write` · `site:read` · `metadata:read` · `notify:send`
 
 ## HTTP 代理接口（`/_proxy/*`）
 

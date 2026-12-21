@@ -21,7 +21,6 @@ permissions:
   - site:read
   - media:recognize
   - metadata:read
-  - ui:esm
 resources:
   max_memory_mb: 256
 http_proxy:
@@ -167,8 +166,4 @@ cron_jobs:
     name: "定时同步索引器"
     expr: "0 */12 * * *"
 ui:
-  mode: hybrid
-  esm_entry: ui/dist/index.mjs
-  esm_css: ui/dist/style.css
-  iframe_entry: ui/panel.html
-  mount_protocol: mount
+  mode: json_schema
